@@ -1,4 +1,4 @@
-import { $, $$, esc, main, icon, toast, confirmDelete } from './ui.js';
+import { $, $$, esc, main, icon, toast, confirmDelete, buzz } from './ui.js';
 import { store, save, reset, DEFAULTS, clearTakes, allTakes, putTake } from './db.js';
 import { engine, getTools, dropTools, TOTAL } from './engine.js';
 import { captionsPossible } from './audio.js';
@@ -14,7 +14,7 @@ export function settingsView() {
   <section class="card"><h2>Fillers to listen for</h2><p>Tap “counts” or “possible” to switch. Possible ones wait for you to confirm or dismiss them.</p><ul class="fillers">${S.fillers.map((f, i) => `<li><b>${esc(f.text)}</b><button class="kind ${f.kind}" data-k="${i}">${f.kind === 'maybe' ? 'possible' : 'counts'}</button><button class="iconbtn" data-rm="${i}" aria-label="Remove ${esc(f.text)}">${icon('close')}</button></li>`).join('')}</ul>
     <form id="addf" class="row"><label class="f grow">Add a word or phrase<input id="nf" maxlength="30" autocapitalize="off"></label><button class="btn">Add</button></form></section>
   <section class="card"><h2>Timing and pace</h2><div class="grid2">${num('paceMin', 'Slowest pace, words a minute', 60, 250, 5)}${num('paceMax', 'Fastest pace, words a minute', 60, 250, 5)}${num('prep', 'Seconds to prepare', 0, 60)}${num('longPause', 'A long pause is, in seconds', .5, 10, .5)}${num('sparQuestions', 'Questions in a sparring round', 1, 10)}</div>
-    <label class="switch"><input type="checkbox" id="nudge" ${S.paceNudge ? 'checked' : ''}><span>Buzz when I start rushing</span></label><p class="note">It guesses your speed from the rhythm of your voice, so it can be wrong. While your plan is running, it follows the plan’s aim.</p>
+    <label class="switch"><input type="checkbox" id="nudge" ${S.paceNudge ? 'checked' : ''}><span>Buzz when I start rushing</span></label><button class="btn quiet" id="tb">Test the buzz</button><p class="note">It guesses your speed from the rhythm of your voice, so it can be wrong. While your plan is running, it follows the plan’s aim.</p>
     <label class="f">Speak time limits, in seconds<input id="limits" value="${S.timeLimits.join(', ')}" inputmode="text"></label></section>
   <section class="card"><h2>Speak topics</h2><label class="f">One per line<textarea id="topics" rows="8">${esc(store.topics.join('\n'))}</textarea></label></section>
   <section class="card"><h2>Also yours to edit</h2><ul class="list flat"><li><a href="#/present"><b>Scripts</b></a>${icon('next')}</li>${Object.entries(store.personas).map(([k, p]) => `<li><a href="#/bank/${k}"><b>${esc(p.name)} questions</b></a>${icon('next')}</li>`).join('')}<li><a href="#/sounds"><b>Sounds</b></a>${icon('next')}</li><li><a href="#/passages/pace"><b>Paced reading passages</b></a>${icon('next')}</li><li><a href="#/passages/pause"><b>Pause practice scripts</b></a>${icon('next')}</li><li><a href="#/plan"><b>Your 12-week plan</b></a>${icon('next')}</li></ul></section>
@@ -33,6 +33,7 @@ export function settingsView() {
     if (S.paceMin > S.paceMax) { if (id === 'paceMin') S.paceMax = v; else S.paceMin = v; $('#paceMin').value = S.paceMin; $('#paceMax').value = S.paceMax; } i.value = v; set(); };
   $('#limits').onchange = e => { const v = [...new Set((e.target.value.match(/\d+/g) || []).map(Number).filter(n => n >= 10 && n <= 1200))].sort((a, b) => a - b); if (v.length) S.timeLimits = v; else toast('Use numbers from 10 to 1200.'); e.target.value = S.timeLimits.join(', '); set(); };
   $('#topics').oninput = e => { const v = e.target.value.split('\n').map(x => x.trim()).filter(Boolean); if (v.length) { store.topics = v; save('topics'); } };
+  $('#tb').onclick = () => toast(buzz() ? 'It should have vibrated twice. If not, check that vibration is on in your phone’s settings.' : 'This browser can’t vibrate, but the screen will still flash gold.');
   $('#nudge').onchange = e => { S.paceNudge = e.target.checked; set(); };
   const cap = $('#cap'); if (cap) cap.onchange = () => { S.liveCaptions = cap.checked; set(); };
   const tools = () => { const el = $('#tools'); if (!el) return; const mb = Math.round(TOTAL / 1e6);

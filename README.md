@@ -29,7 +29,7 @@ Whisper drops most ums. Showing it a sample sentence full of them (`STYLE` in `j
 
 ## How the new measures were checked
 
-- Live speed nudge (`PaceMeter` in `js/voice.js`): counts syllable pulses. Across 95 test clips, some sped up artificially, it correlated 0.84 with true speed. At a 180 limit it flagged 23 of 26 fast clips and 2 of 45 slower ones, averaged over each clip.
+- Live speed nudge (`PaceMeter` in `js/voice.js`): counts syllable pulses. Across 95 test clips, some sped up artificially, it correlated 0.84 with true speed. At a 180 limit it flagged 23 of 26 fast clips and 2 of 45 slower ones, averaged over each clip. In a second-by-second simulation with an aim of 205, the current trigger (5% over for three seconds) caught 14 of 16 fast clips with no false alarms in 39.
 - Pitch: median error under 0.1 semitone against Praat on 35 clips, with about 10% of frames far off. "Flat" and "faded" cut-offs come from the spread of those voices, not from a listening study.
 - Pauses: 15 of 15 judged correctly on four synthetic readings.
 - Tricky words come from the transcript, so some are the tool's mistakes. The user decides which to keep.
@@ -50,5 +50,5 @@ Whisper drops most ums. Showing it a sample sentence full of them (`STYLE` in `j
 - `js/defaults.js`: starting topics, questions, sounds and fillers
 - `js/signal.js`, `js/analysis.js`: all the measuring, with tests in `tools/`
 - `src/engine.js`: the speech worker. Build with `cd tools && npm install && npm run build`, then update its size in `js/engine.js` and raise `speaking-coach-tools-v1` to `v2` in both `js/engine.js` and `sw.js`
-- `sw.js`: offline use. Raise `speaking-coach-app-v4` each time you publish a change, or phones keep the old version. It also adds the headers that let the engine use several cores, since GitHub Pages cannot
+- `sw.js`: offline use. Raise `speaking-coach-app-v5` each time you publish a change, or phones keep the old version. It also adds the headers that let the engine use several cores, since GitHub Pages cannot
 - Tests: `cd tools && npm test`

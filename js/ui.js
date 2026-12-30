@@ -17,6 +17,8 @@ const I = {
 };
 export const icon = n => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${I[n]}</svg>`;
 
+export const BUZZ = [250, 100, 250];
+export const buzz = () => { try { return !!navigator.vibrate?.(BUZZ); } catch { return false; } };
 let tt;
 export function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(tt); tt = setTimeout(() => t.classList.remove('on'), 3200); }
 

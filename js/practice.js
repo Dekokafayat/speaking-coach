@@ -1,4 +1,4 @@
-import { $, $$, esc, uid, pick, main, go, icon, toast, sheet, head, confirmDelete } from './ui.js';
+import { $, $$, esc, uid, pick, main, go, icon, toast, sheet, head, confirmDelete, buzz } from './ui.js';
 import { store, save, putTake } from './db.js';
 import { Mic, decode, speak, hush, awake, captions, captionsPossible } from './audio.js';
 import { RATE, speech, wavBlob } from './signal.js';
@@ -21,7 +21,7 @@ function openStage() {
     get cancelled() { return cancelled; },
     whenCancelled: f => onCancel.push(f),
     cancel() { if (cancelled) return; cancelled = true; onCancel.forEach(f => f()); s.close(); },
-    close() { hush(); s.cap?.stop(); s.mic?.close(); awake(false); el.hidden = true; el.innerHTML = ''; document.body.classList.remove('on-stage'); if (live === s) live = null; },
+    close() { hush(); s.cap?.stop(); s.mic?.close(); awake(false); el.hidden = true; el.innerHTML = ''; el.classList.remove('flash'); document.body.classList.remove('on-stage'); if (live === s) live = null; },
   };
   live?.cancel(); live = s;
   el.hidden = false; document.body.classList.add('on-stage'); awake(true);
@@ -56,11 +56,11 @@ async function record(s, { body, limit, hard, label = 'Stop', wire, nudge }) {
   const t0 = performance.now(), bars = $$('.meter i', s.el), clk = $('.clock', s.el), hint = $('.hint', s.el);
   const undo = wire?.(s.el);
   let peak = 0, nudges = 0, over = 0, checked = 0, quietTill = 0;
-  const max = nudge && store.settings.paceNudge ? aims().paceMax * 1.15 : 0, pace = max ? new PaceMeter(s.mic.ctx.sampleRate) : null, slow = $('.slow', s.el);
+  const max = nudge && store.settings.paceNudge ? aims().paceMax * 1.05 : 0, pace = max ? new PaceMeter(s.mic.ctx.sampleRate) : null, slow = $('.slow', s.el);
   const watch = t => { // a buzz only after three fast seconds in a row, then leave them alone for a while
     pace.push(s.mic.fresh()); if (t - checked < 1) return; checked = t; if (t > quietTill - 7) slow.textContent = '';
     const v = pace.wpm(); over = v && v > max ? over + 1 : 0;
-    if (over >= 3 && t > quietTill) { nudges++; over = 0; quietTill = t + 10; slow.textContent = 'Slow down. Take a breath.'; navigator.vibrate?.([90, 60, 90]); }
+    if (over >= 3 && t > quietTill) { nudges++; over = 0; quietTill = t + 10; slow.textContent = 'Slow down. Take a breath.'; buzz(); s.el.classList.remove('flash'); void s.el.offsetWidth; s.el.classList.add('flash'); }
   };
   await new Promise(ok => {
     let on = true; const end = () => { if (on) { on = false; clearInterval(iv); ok(); } };
