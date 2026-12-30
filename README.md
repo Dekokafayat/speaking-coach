@@ -40,5 +40,5 @@ Whisper drops most ums. Showing it a sample sentence full of them (`STYLE` in `j
 - `js/defaults.js`: starting topics, questions, sounds and fillers
 - `js/signal.js`, `js/analysis.js`: all the measuring, with tests in `tools/`
 - `src/engine.js`: the speech worker. Build with `cd tools && npm install && npm run build`, then update its size in `js/engine.js` and raise `speaking-coach-tools-v1` to `v2` in both `js/engine.js` and `sw.js`
-- `sw.js`: offline use. Raise `speaking-coach-app-v2` each time you publish a change, or phones keep the old version. It also adds the headers that let the engine use several cores, since GitHub Pages cannot
+- `sw.js`: offline use. Raise `speaking-coach-app-v3` each time you publish a change, or phones keep the old version. It also adds the headers that let the engine use several cores, since GitHub Pages cannot
 - Tests: `cd tools && npm test`

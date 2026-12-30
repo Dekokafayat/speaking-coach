@@ -1,5 +1,5 @@
 // Offline support. Also adds the two headers that let the speech engine use several processor cores.
-const V = 'speaking-coach-app-v2', TOOLS = 'speaking-coach-tools-v1';
+const V = 'speaking-coach-app-v3', TOOLS = 'speaking-coach-tools-v1';
 const SHELL = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'fonts/bricolage.woff2', 'fonts/figtree.woff2', 'icons/icon-192.png', 'icons/icon.svg', 'audio/clips.json',
   ...['app', 'ui', 'db', 'audio', 'engine', 'signal', 'analysis', 'defaults', 'mouth', 'providers', 'practice', 'groq', 'connect', 'sounds', 'result', 'progress', 'settings', 'miccheck'].map(f => `js/${f}.js`)];
 self.addEventListener('install', e => e.waitUntil((async () => {

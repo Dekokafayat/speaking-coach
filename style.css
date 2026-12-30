@@ -1,9 +1,9 @@
 @font-face{font-family:Bricolage;src:url(fonts/bricolage.woff2) format('woff2');font-weight:200 800;font-display:swap}
 @font-face{font-family:Figtree;src:url(fonts/figtree.woff2) format('woff2');font-weight:300 900;font-display:swap}
-:root{--navy:#0B2A5B;--navy2:#153a75;--sky:#8CC4FF;--sky2:#CFE5FF;--ice:#F1F7FE;--gold:#D4A84B;--gold2:#F7EBCB;--line:#2F6FB5;--ink:#0B2A5B;--soft:#4A618A;--rule:#D9E6F5;--red:#A3322B;color-scheme:light}
+:root{--navy:#0B2A5B;--navy2:#153a75;--sky:#8CC4FF;--sky2:#CFE5FF;--ice:#F1F7FE;--gold:#D4A84B;--gold2:#F7EBCB;--line:#2F6FB5;--ink:#0B2A5B;--soft:#2B4672;--rule:#D9E6F5;--red:#A3322B;color-scheme:light}
 *{box-sizing:border-box}[hidden]{display:none!important}
 html{-webkit-text-size-adjust:100%}
-body{margin:0;background:var(--ice);color:var(--ink);font:400 17px/1.5 Figtree,system-ui,sans-serif;-webkit-tap-highlight-color:transparent;overflow-wrap:break-word}
+body{margin:0;background:var(--sky);color:var(--ink);font:400 17px/1.5 Figtree,system-ui,sans-serif;-webkit-tap-highlight-color:transparent;overflow-wrap:break-word}
 body.on-stage{overflow:hidden}
 main{max-width:600px;margin:auto;padding:calc(12px + env(safe-area-inset-top)) 18px calc(104px + env(safe-area-inset-bottom))}
 h1,h2,h3{font-family:Bricolage,system-ui,sans-serif;line-height:1.15;margin:0;text-wrap:balance;font-weight:700}
@@ -80,3 +80,10 @@ summary{font-weight:650;cursor:pointer}
 summary small{display:block;font-weight:400;margin-top:2px}details .stats{margin:14px -18px -18px;border-radius:0 0 20px 20px;border-top:1px solid var(--rule)}
 .thinking i{font-style:normal;animation:dot 1.2s infinite}.thinking i:nth-child(2){animation-delay:.2s}.thinking i:nth-child(3){animation-delay:.4s}@keyframes dot{0%,60%,100%{opacity:.2}30%{opacity:1}}
 @media(prefers-reduced-motion:reduce){.thinking i{animation:none}}
+/* Brand: sky blue fills the page, navy carries the weight, gold marks the one main action. */
+:focus-visible{outline-color:var(--navy)}#nav :focus-visible,.player :focus-visible,.hero :focus-visible{outline-color:#fff}
+.btn.big{background:var(--gold);color:var(--navy)}main>.btn.quiet,main>.row>.btn.quiet{background:#fff}
+#nav{background:var(--navy);border:0}#nav a{color:var(--sky2)}#nav a[aria-current]{color:#fff}#nav a[aria-current] .i{color:var(--navy)}
+.hero{position:relative}.hero::before{content:'';width:44px;height:5px;border-radius:3px;background:var(--gold);margin-bottom:16px}
+.good{background:#fff}.fix{background:var(--navy);color:#fff}.fix h2{color:var(--gold)}
+.tools{box-shadow:none}.rewrite .now2{border-top:2px solid var(--gold)}.switch input:not(:checked){background:#5F7FAE}.iconbtn:active{background:#ffffff80}
