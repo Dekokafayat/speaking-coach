@@ -1,7 +1,7 @@
 // Offline support. Also adds the two headers that let the speech engine use several processor cores.
-const V = 'speaking-coach-app-v1', TOOLS = 'speaking-coach-tools-v1';
+const V = 'speaking-coach-app-v2', TOOLS = 'speaking-coach-tools-v1';
 const SHELL = ['./', 'index.html', 'style.css', 'manifest.webmanifest', 'fonts/bricolage.woff2', 'fonts/figtree.woff2', 'icons/icon-192.png', 'icons/icon.svg', 'audio/clips.json',
-  ...['app', 'ui', 'db', 'audio', 'engine', 'signal', 'analysis', 'defaults', 'mouth', 'providers', 'practice', 'sounds', 'result', 'progress', 'settings', 'miccheck'].map(f => `js/${f}.js`)];
+  ...['app', 'ui', 'db', 'audio', 'engine', 'signal', 'analysis', 'defaults', 'mouth', 'providers', 'practice', 'groq', 'connect', 'sounds', 'result', 'progress', 'settings', 'miccheck'].map(f => `js/${f}.js`)];
 self.addEventListener('install', e => e.waitUntil((async () => {
   const c = await caches.open(V);
   await c.addAll(SHELL.map(f => new Request(f, { cache: 'reload' })));
@@ -30,10 +30,7 @@ self.addEventListener('fetch', e => {
       if (hit) return wrap(hit);
       const r = await fetch(e.request); if (r.status === 200) c.put(e.request, r.clone()); return wrap(r);
     }
-    // App files: newest first, but never keep someone waiting on a weak signal.
-    const net = fetch(e.request, { cache: 'no-cache' }).then(r => { if (r.ok) c.put(e.request.mode === 'navigate' ? './' : e.request, r.clone()); return r; });
-    if (!hit) return wrap(await net);
-    net.catch(() => {});
-    return wrap(await Promise.race([net.then(r => r.ok ? r : hit, () => hit), new Promise(ok => setTimeout(ok, 2500, hit))]));
+    // App files come from one saved version, so old and new never mix. Raise V to publish a change.
+    return wrap(hit || await fetch(e.request));
   })());
 });

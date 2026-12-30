@@ -4,6 +4,7 @@ import { Mic, decode, captions, captionsPossible, awake } from './audio.js';
 import { speech } from './signal.js';
 import { hesitation } from './analysis.js';
 import { engine, analyseRaw } from './engine.js';
+import { groq, transcribe } from './groq.js';
 let mic = null, cap = null;
 export function leaveMic() { mic?.close(); mic = null; cap?.stop(); cap = null; awake(false); }
 export function micView() {
@@ -19,7 +20,7 @@ async function run() {
     const m = mic = await new Mic().open(); awake(true);
     if (withCap) cap = captions(t => { capText = t; });
     m.start(); for (let i = 15; i > 0; i--) { out.innerHTML = `<p class="count dark">${i}</p>`; await new Promise(ok => setTimeout(ok, 1000)); if (mic !== m) return; }
-    const c = cap?.stop(); cap = null; const pcm = await decode(await m.stop()); m.close(); mic = null; awake(false);
+    const c = cap?.stop(); cap = null; const blob = await m.stop(), pcm = await decode(blob); m.close(); mic = null; awake(false);
     const regs = speech(pcm), secs = regs.reduce((a, x) => a + x.e - x.s, 0), recOK = secs > 3;
     const li = (ok, t) => `<li class="${ok === null ? 'na' : ok ? 'yes' : 'no'}">${t}</li>`; const items = [];
     items.push(li(recOK, recOK ? `Recording works. I heard ${Math.round(secs)} seconds of speech.` : 'The recording came out silent or nearly silent.'));
@@ -30,11 +31,13 @@ async function run() {
       if (!(capOK && recOK)) { store.settings.liveCaptions = false; save('settings'); }
     }
     const show = x => { out.innerHTML = `<section class="card"><h2>What I found</h2><ul class="checks">${items.join('')}${x || ''}</ul></section>`; };
-    if (!engine.ready) show(li(null, 'Download the speech tools in Settings to test transcripts and ums.'));
+    if (!groq.on && !engine.ready) show(li(null, '<a href="#/connect">Connect Groq</a> to test transcripts and ums.'));
     else if (recOK) {
       show(li(null, 'Checking the transcript…'));
-      r = await analyseRaw(pcm); const w = r.words.map(x => x.t).join(' ');
-      items.push(li(r.ums.length > 1, `The um detector found ${r.ums.length}. You read 4.`), li(r.words.length > 10, `The transcript reads: “${esc(w)}”`), li(r.took < 45, `It took ${Math.round(r.took)} seconds to check 15 seconds of speech, using ${r.threads} processor ${r.threads === 1 ? 'core' : 'cores'}.`));
+      const t0 = performance.now();
+      if (groq.on) { const words = await transcribe(blob, regs); r = { words, ums: words.filter(w => hesitation(w.t)), took: (performance.now() - t0) / 1000 }; } else r = await analyseRaw(pcm);
+      const w = r.words.map(x => x.t).join(' '), n = r.ums.length;
+      items.push(li(n > 1, `It caught ${n} of your 4 ums and uhs.`), li(r.words.length > 10, `The transcript reads: “${esc(w)}”`), li(r.took < 15, `It took ${r.took < 10 ? r.took.toFixed(1) : Math.round(r.took)} seconds${groq.on ? ', using Groq' : ', on your phone'}.`));
       show();
     } else show();
   } catch (e) { leaveMic(); out.innerHTML = `<section class="card"><p>${esc(e.message)}</p></section>`; }

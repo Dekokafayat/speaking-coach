@@ -3,8 +3,8 @@ import { store, save, putTake } from './db.js';
 import { Mic, decode, speak, hush, awake, captions, captionsPossible } from './audio.js';
 import { RATE, speech, wavBlob } from './signal.js';
 import { clock, parseBank, bulletCues } from './analysis.js';
-import { engine, analyse } from './engine.js';
-import { providers } from './providers.js';
+import { canHear, analyse } from './engine.js';
+import { groq, transcribe, nextQuestion } from './groq.js';
 
 const wait = ms => new Promise(r => setTimeout(r, ms));
 let live = null; // the running session, so leaving the page always frees the microphone
@@ -72,9 +72,9 @@ async function record(s, { body, limit, hard, label = 'Stop', wire }) {
   return { blob, cap: cap?.text || '' };
 }
 
-const saving = s => { s.el.innerHTML = '<div class="prep"><p class="lead">Saving on your phone…</p></div>'; };
+const saving = (s, t = 'Saving on your phone…') => { s.el.innerHTML = `<div class="prep"><p class="lead">${t}</p></div>`; };
 
-async function finish(s, setup, prev, { blob, pcm, parts, asked, cap }) {
+async function finish(s, setup, prev, { blob, pcm, parts, asked, cap, words }) {
   saving(s);
   pcm ??= await decode(blob);
   if (pcm.length < RATE * .7) { s.close(); toast('That was too short to keep.'); return; }
@@ -84,7 +84,7 @@ async function finish(s, setup, prev, { blob, pcm, parts, asked, cap }) {
     group: prev?.group || id, prevId: prev?.id || null };
   try { await putTake(take); } catch { s.close(); toast('Could not save. Your phone may be out of space.'); return; }
   s.close(); go('#/take/' + id);
-  if (engine.ready) analyse(take, pcm);
+  if (canHear()) analyse(take, { pcm, words });
 }
 
 export async function start(setup, prev) {
@@ -188,10 +188,22 @@ export function chooseNext(p, bank, used, last) {
 async function runSpar(s, setup, prev) {
   const p = store.personas[setup.persona], bank = parseBank(p.bank), N = setup.asked?.length || store.settings.sparQuestions;
   if (!bank.length) throw new Error('This question bank is empty. Add some questions first.');
-  const used = new Set(), history = [], pieces = []; let last = null;
+  const used = new Set(), history = [], pieces = [], about = (setup.about || '').trim(); let last = null;
+  // Their next question depends on what you just said. If Groq is slow or unreachable, the question bank steps in.
+  const reply = async (p, n, N) => {
+    try {
+      for (const x of history) x.answer = (await x.heard)?.map(w => w.t).join(' ') || '';
+      if (history.length && !history[history.length - 1].answer) return null;
+      return { q: await nextQuestion({ persona: setup.persona, name: p.name, line: p.line, about, history, left: N - n }) };
+    } catch { return null; }
+  };
   for (let n = 0; n < N; n++) {
     let next = setup.asked?.[n] ? { q: setup.asked[n] } : null;
-    if (!next && providers.sparring) { const q = await providers.sparring.next({ persona: p, history }).catch(() => null); if (q) next = { q }; }
+    if (!next && groq.on && (n || about)) {
+      s.el.innerHTML = `${bar(`<span class="clock">${n + 1} of ${N}</span>`)}<div class="prep"><p class="lead">${esc(p.name)}</p><h1 class="thinking">Thinking<i>.</i><i>.</i><i>.</i></h1></div>`; wireX(s);
+      next = await Promise.race([reply(p, n, N), wait(14000), new Promise(ok => s.whenCancelled(ok))]);
+      if (s.cancelled) return;
+    }
     next ??= chooseNext(p, bank, used, last); used.add(next.q);
     s.el.innerHTML = `${bar(`<span class="clock">${n + 1} of ${N}</span>`)}<div class="prep"><p class="lead">${esc(p.name)}</p><h1>${esc(next.q)}</h1><p class="lead talking">Speaking…</p><button class="btn sky" data-skip>Answer now</button></div>`;
     wireX(s);
@@ -200,17 +212,23 @@ async function runSpar(s, setup, prev) {
     const r = await record(s, { hard: 180, label: n + 1 < N ? 'Done answering' : 'Finish', body: `<p class="lead">${esc(p.name)}</p><h1 class="topic">${esc(next.q)}</h1>` });
     if (s.cancelled) return;
     const pcm = await decode(r.blob), regs = speech(pcm), spoke = regs.length ? regs[regs.length - 1].e - regs[0].s : 0;
-    pieces.push({ q: next.q, pcm, cap: r.cap }); history.push({ question: next.q, seconds: spoke, pcm }); last = { ...next, spoke };
+    const heard = groq.on ? transcribe(r.blob, regs).catch(() => null) : null;
+    pieces.push({ q: next.q, pcm, cap: r.cap, heard }); history.push({ question: next.q, seconds: spoke, heard }); last = { ...next, spoke };
   }
   const gap = RATE * .5, all = new Float32Array(pieces.reduce((a, x) => a + x.pcm.length + gap, 0)), parts = []; let at = 0;
   for (const x of pieces) { all.set(x.pcm, at); parts.push({ s: at / RATE, e: (at + x.pcm.length) / RATE, q: x.q }); at += x.pcm.length + gap; }
-  await finish(s, setup, prev, { blob: wavBlob(all), pcm: all, parts, asked: pieces.map(x => x.q), cap: pieces.map(x => x.cap).filter(Boolean).join(' ') });
+  saving(s, 'Finishing up…');
+  const got = groq.on ? await Promise.race([Promise.all(pieces.map(x => x.heard)), wait(12000)]) : null; if (s.cancelled) return;
+  const words = got?.every(Boolean) ? got.flatMap((w, i) => w.map(x => ({ ...x, s: Math.min(x.s + parts[i].s, parts[i].e - .02), e: Math.min(x.e + parts[i].s, parts[i].e) }))) : undefined;
+  await finish(s, setup, prev, { words, blob: wavBlob(all), pcm: all, parts, asked: pieces.map(x => x.q), cap: pieces.map(x => x.cap).filter(Boolean).join(' ') });
 }
 export function sparView() {
   main().innerHTML = `${head('Spar')}<p class="intro">They ask out loud, you answer, they come back at you. ${store.settings.sparQuestions} questions a round.</p>
+    ${groq.on ? `<label class="f">What are you pitching? (optional)<textarea id="about" rows="2" maxlength="600" placeholder="A three-email welcome series for a skincare shop in Lekki, ₦250,000">${esc(store.settings.sparAbout)}</textarea></label>` : ''}
     <div class="people">${Object.entries(store.personas).map(([k, p]) => `<article class="card"><h2>${esc(p.name)}</h2><p>${esc(p.line)}</p><div class="row"><button class="btn" data-k="${k}">${icon('mic')}Start</button><a class="btn quiet" href="#/bank/${k}">${icon('edit')}Questions</a></div></article>`).join('')}</div>
-    <p class="note">Follow-ups come from your question bank and depend on how long you spoke. Nothing here understands what you said yet.</p>`;
-  $$('[data-k]').forEach(b => { b.onclick = () => start({ mode: 'spar', persona: b.dataset.k, title: 'Sparring: ' + store.personas[b.dataset.k].name }); });
+    <p class="note">${groq.on ? 'They listen to your answers and reply to what you said, in your phone’s own voice. If Groq can’t be reached, questions come from your question bank.' : 'Follow-ups come from your question bank and depend on how long you spoke. <a href="#/connect">Connect Groq</a> and they’ll reply to what you actually said.'}</p>`;
+  const ab = $('#about'); if (ab) ab.oninput = () => { store.settings.sparAbout = ab.value; clearTimeout(ab.t); ab.t = setTimeout(() => save('settings'), 300); };
+  $$('[data-k]').forEach(b => { b.onclick = () => start({ mode: 'spar', persona: b.dataset.k, about: groq.on ? store.settings.sparAbout.trim() : '', title: 'Sparring: ' + store.personas[b.dataset.k].name }); });
 }
 export function bankView(k) {
   const p = store.personas[k]; if (!p) return go('#/spar');

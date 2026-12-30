@@ -1,6 +1,8 @@
 // Talks to the speech worker, and fetches its files once.
 import { decode } from './audio.js';
-import { patchTake } from './db.js';
+import { patchTake, getTake, store } from './db.js';
+import { groq, transcribe, feedback } from './groq.js';
+import { measure, facts, plainText } from './analysis.js';
 export const CACHE = 'speaking-coach-tools-v1';
 export const FILES = { // path: bytes
   'models/whisper-base/config.json': 2197,
@@ -63,7 +65,7 @@ function ask(type, pcm, onProgress) {
       if ('progress' in data) return w.p?.(data.progress);
       waiting.delete(data.id); data.error ? w.no(new Error(data.error)) : w.ok(data.result);
     };
-    worker.onerror = () => { const e = new Error('The speech tools stopped, most likely because the phone ran out of memory. Close other apps and try again.'); waiting.forEach(w => w.no(e)); waiting.clear(); worker?.terminate(); worker = null; };
+    worker.onerror = () => { const e = new Error('The phone tools stopped, most likely because the phone ran out of memory. Close other apps and try again.'); waiting.forEach(w => w.no(e)); waiting.clear(); worker?.terminate(); worker = null; };
   }
   const id = ++seq;
   return new Promise((ok, no) => { waiting.set(id, { ok, no, p: onProgress }); worker.postMessage({ id, type, pcm }); });
@@ -71,15 +73,33 @@ function ask(type, pcm, onProgress) {
 export const hear = pcm => ask('say', pcm);
 export const analyseRaw = pcm => ask('analyse', pcm);
 
-export async function analyse(take, pcm) {
-  if (!engine.ready || engine.jobs[take.id]) return;
-  const job = engine.jobs[take.id] = { p: 0 }; tell();
+// Can this phone get a transcript at all, one way or the other?
+export const canHear = () => groq.on || engine.ready;
+
+export async function analyse(take, { pcm, words, redo } = {}) {
+  if (!canHear() || engine.jobs[take.id]) return;
+  const id = take.id, job = engine.jobs[id] = { p: null, step: 'words' }; tell();
   try {
-    pcm ??= await decode(take.blob);
-    const r = await ask('analyse', pcm, p => { job.p = p; tell(); });
-    await patchTake(take.id, t => { t.words = r.words; t.ums = r.ums; t.took = r.took; t.threads = r.threads; });
-    delete engine.jobs[take.id];
-  } catch (e) { job.error = e.message; }
+    if (!take.words || redo) {
+      let r = null;
+      if (words) r = { words, ums: [], by: 'groq' };
+      else if (groq.on) {
+        try { r = { words: await transcribe(take.blob, take.regions), ums: [], by: 'groq' }; }
+        catch (e) { if (!engine.ready || redo || e.kind === 'key') throw e; } // otherwise the phone's own tools step in
+      }
+      if (!r) { job.p = 0; tell(); r = { ...await ask('analyse', pcm ?? await decode(take.blob), p => { job.p = p; tell(); }), by: 'phone' }; }
+      take = await patchTake(take.id, t => { t.words = r.words; t.ums = r.ums; t.by = r.by; if (redo) { t.states = {}; t.coach = null; } });
+      if (!take) { delete engine.jobs[id]; return; } // deleted while we were listening
+      job.p = null;
+    }
+    if (groq.on && !take.coach && take.words.length >= 12) {
+      job.step = 'coach'; tell();
+      const S = store.settings, prev = take.prevId ? await getTake(take.prevId) : null;
+      const c = await feedback({ take, transcript: plainText(take), facts: facts(take, measure(take, S), S), before: prev?.coach?.title }).catch(e => { console.info('No comment this time:', e.message); return null; });
+      if (c) await patchTake(take.id, t => { t.coach = c; });
+    }
+    delete engine.jobs[id];
+  } catch (e) { job.error = e.message; job.kind = e.kind; }
   tell();
 }
 export const retry = id => { delete engine.jobs[id]; };

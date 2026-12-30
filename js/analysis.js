@@ -54,7 +54,7 @@ export function measure(take, S) {
   return {
     span, items, long, heard, wordCount: count,
     fillers: by('counted').length, possible: by('possible').length,
-    // Without the speech tools only hand-marked fillers exist, so a rate would look better than it is.
+    // Without a transcript only hand-marked fillers exist, so a rate would look better than it is.
     fpm: enough && (heard || take.marks?.length) ? by('counted').length / mins : null,
     wpm: enough && count ? count / mins : null,
     quiet: !regs.length,
@@ -114,7 +114,7 @@ export function coach(take, m, S, prev) {
     good: good?.[2] || null,
     fix: fix?.[2] || (m.heard
       ? { title: 'Nothing stood out to fix', text: 'Try the same thing again with one deliberate pause before your main point.' }
-      : { title: 'Get the speech tools for more', text: 'Without them I can only measure pauses and time, not fillers or pace.' }),
+      : { title: 'Connect Groq for more', text: 'Until then I can only measure pauses and time, not your words.' }),
   };
 }
 
@@ -168,4 +168,26 @@ export function bulletCues(text) {
     }
   }
   return cues;
+}
+
+// ---- Groq's timed words have no punctuation, but its full text does. Put the two together. ----
+export function alignWords(text, words) {
+  const toks = text.split(/\s+/).filter(Boolean), out = []; let j = 0;
+  for (const w of words) {
+    const n = norm(w.t); let hit = -1;
+    if (n) for (let k = j; k < Math.min(toks.length, j + 6); k++) if (norm(toks[k]) === n) { hit = k; break; }
+    if (hit >= 0) { out.push({ ...w, t: toks[hit] }); j = hit + 1; } else out.push(w);
+  }
+  return out;
+}
+export const plainText = take => { // transcript as the coach reads it
+  const ps = take.parts?.some(p => p.q) ? take.parts : null, w = take.words || [];
+  return ps ? ps.map(p => `Q: ${p.q}\nA: ${w.filter(x => x.s >= p.s - .3 && x.s < p.e + .3).map(x => x.t).join(' ')}`).join('\n') : w.map(x => x.t).join(' ');
+};
+export function facts(take, m, S) {
+  const top = topFiller(m.items), out = [`spoke for ${Math.round(m.span)} seconds${take.limit ? ` of ${take.limit} available` : ''}`];
+  if (m.wpm) out.push(`${Math.round(m.wpm)} words a minute (their target is ${S.paceMin} to ${S.paceMax})`);
+  out.push(m.fillers ? `${m.fillers} filler words, ${f1(m.fpm || 0)} a minute, mostly "${top[0]}" (more than about 5 a minute is distracting)` : 'no filler words found');
+  out.push(m.long.length ? `${plural(m.long.length, 'pause')} of ${S.longPause} seconds or more` : 'no long pauses');
+  return out.join('; ') + '.';
 }

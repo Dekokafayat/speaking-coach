@@ -27,7 +27,7 @@ export class Mic {
   start() {
     const mimeType = MIMES.find(m => MediaRecorder.isTypeSupported(m));
     this.chunks = [];
-    this.rec = new MediaRecorder(this.stream, { ...(mimeType && { mimeType }), audioBitsPerSecond: 64000 });
+    this.rec = new MediaRecorder(this.stream, { ...(mimeType && { mimeType }), audioBitsPerSecond: 32000 });
     this.rec.ondataavailable = e => e.data.size && this.chunks.push(e.data);
     this.rec.start(1000);
   }

@@ -3,7 +3,9 @@ import { store, getTake, patchTake, delTake } from './db.js';
 import { decode, hush } from './audio.js';
 import { wavBlob } from './signal.js';
 import { measure, coach, clock, plural } from './analysis.js';
-import { engine, analyse, getTools, retry, TOTAL } from './engine.js';
+import { engine, analyse, getTools, retry, canHear } from './engine.js';
+import { groq } from './groq.js';
+import { toolsCard } from './connect.js';
 import { start } from './practice.js';
 
 const r1 = n => n == null ? '–' : (Math.round(n * 10) / 10).toString();
@@ -16,12 +18,6 @@ async function player(t) {
 }
 const pauseOthers = a => { hush(); for (const p of players.values()) if (p.a !== a) p.a.pause(); };
 
-export function toolsCard() {
-  if (engine.ready) return '';
-  if (engine.downloading !== null) return `<section class="card tools"><h2>Getting the speech tools</h2><progress max="1" value="${engine.downloading}"></progress><p>${Math.round(engine.downloading * 100)}%. Keep this page open.</p></section>`;
-  return `<section class="card tools"><h2>Get the speech tools</h2><p>${engine.error ? esc(engine.error) : `A one-time download of about ${Math.round(TOTAL / 1e6)} MB, best on Wi-Fi. They run on your phone, so your voice never leaves it.`}</p><button class="btn" data-tools>${engine.error ? 'Carry on' : 'Download'}</button></section>`;
-}
-
 let cur = null; // { id, off }
 export function leave() { cur?.off(); cur = null; stopPlayers(); }
 
@@ -29,25 +25,37 @@ export async function resultView(id) {
   leave();
   let take = await getTake(id); if (!take) return go('#/progress');
   const prev = take.prevId ? await getTake(take.prevId) : null;
-  const refresh = async () => { const t = await getTake(id); if (cur?.id !== id || !t) return; const had = take.words; take = t; if (had || t.words) draw(true); else paintJob(); if (!had && t.words) toast('Your transcript is ready.'); };
-  const on = () => {
-    paintJob();
-    if (take.words || engine.jobs[id]) return;
-    refresh().then(() => { if (cur?.id === id && !take.words && take.blob && engine.ready && !engine.jobs[id]) analyse(take); });
+  const wanted = () => !take.words && take.blob && canHear() && !engine.jobs[id];
+  const on = async () => {
+    const t = await getTake(id); if (cur?.id !== id || !t) return;
+    const news = !!t.words !== !!take.words || !!t.coach !== !!take.coach || t.by !== take.by; take = t;
+    if (news) draw(true); else paintJob();
+    if (wanted()) analyse(take);
   };
-  engine.listeners.add(on);
-  cur = { id, off: () => engine.listeners.delete(on) };
+  const online = () => { if (engine.jobs[id]?.kind === 'offline') { retry(id); analyse(take); } };
+  engine.listeners.add(on); addEventListener('online', online);
+  cur = { id, off: () => { engine.listeners.delete(on); removeEventListener('online', online); } };
   const edit = async fn => { take = await patchTake(id, fn); draw(true); };
-  let audio, playing = false, raf;
+  let audio, playing = false, raf; const opened = new Set();
 
+  const card = (cls, h, title, text) => `<div class="${cls}"><h2>${h}</h2>${title ? `<h3>${esc(title)}</h3>` : ''}<p>${esc(text)}</p></div>`;
+  function comment() {
+    const j = engine.jobs[id], k = take.coach;
+    if (k) return `<section class="pair">${card('good', 'What worked', '', k.good)}${card('fix', 'One thing to fix', k.title, k.fix)}</section>
+      ${k.better ? `<section class="card rewrite"><h2>Say it tighter</h2><p class="was">${esc(k.weak)}</p><p class="now2">${esc(k.better)}</p></section>` : ''}`;
+    if (j && !j.error) return take.words ? '<section class="card tools"><h2 class="thinking">Thinking about what you said<i>.</i><i>.</i><i>.</i></h2></section>' : '';
+    if (!take.words && canHear()) return '';
+    const S = store.settings, c = coach(take, measure(take, S), S, prev && measure(prev, S));
+    return `<section class="pair">${c.good ? card('good', 'What worked', c.good.title, c.good.text) : ''}${card('fix', 'One thing to fix', c.fix.title, c.fix.text)}</section>${groq.on && take.words?.length >= 12 ? '<button class="btn quiet wide" data-coach>Get a comment on what you said</button>' : ''}`;
+  }
   function paintJob() {
     const el = $('#job'); if (!el) return; const j = engine.jobs[id];
-    if (take.words || !take.blob) { el.innerHTML = ''; return; }
-    const html = j?.error ? `<section class="card tools"><h2>The transcript didn’t finish</h2><p>${esc(j.error)}</p><button class="btn" data-again>Try the transcript again</button></section>`
-      : j ? `<section class="card tools"><h2>Listening back</h2><progress max="1" value="${j.p}"></progress><p>This happens on your phone, so it can take a minute. You can play your recording while you wait.</p></section>` : toolsCard();
-    el.innerHTML = html;
-    const a = $('[data-again]', el); if (a) a.onclick = () => { retry(id); analyse(take); };
+    el.innerHTML = !take.blob ? '' : j?.error ? `<section class="card tools"><h2>No results yet</h2><p>${esc(j.error)}</p>${j.kind === 'key' ? '<a class="btn" href="#/connect">Connect again</a>' : '<button class="btn" data-again>Try again now</button>'}</section>`
+      : take.words ? '' : j ? `<section class="card tools"><h2 class="thinking">Listening back<i>.</i><i>.</i><i>.</i></h2>${j.p != null ? `<progress max="1" value="${j.p}"></progress><p>This one is being done on your phone, so it can take a minute.</p>` : ''}</section>` : toolsCard();
+    $('#say').innerHTML = comment();
+    const a = $('[data-again]', el); if (a) a.onclick = () => { retry(id); analyse(take, { redo: !!take.words }); };
     const d = $('[data-tools]', el); if (d) d.onclick = getTools;
+    const c = $('[data-coach]'); if (c) c.onclick = () => { retry(id); analyse(take); };
   }
 
   function transcript(m) {
@@ -72,23 +80,25 @@ export async function resultView(id) {
   }
 
   function draw(keep) {
-    const S = store.settings, m = measure(take, S), pm = prev && measure(prev, S), c = coach(take, m, S, pm);
-    const y = scrollY, pos = audio?.currentTime || 0, ready = !!take.words || (!engine.jobs[id] && !engine.ready);
+    const S = store.settings, m = measure(take, S), pm = prev && measure(prev, S), y = scrollY, pos = audio?.currentTime || 0;
+    const line = [m.heard || m.fillers ? plural(m.fillers, 'filler') : null, m.wpm ? `${Math.round(m.wpm)} words a minute` : null, plural(m.long.length, 'long pause')].filter(Boolean).join(', ');
     main().innerHTML = `${head(take.title, '#/', `<button class="iconbtn" id="del" aria-label="Delete this recording">${icon('bin')}</button>`)}
       ${take.blob ? '' : '<p class="note">This one came from a backup, so it has scores but no sound.</p>'}<section class="player" ${take.blob ? '' : 'hidden'}><button class="pbtn big" id="pp" aria-label="Play">${icon('play')}</button><div class="track"><input type="range" id="seek" min="0" max="${take.dur}" step="0.05" value="${pos}" aria-label="Position in the recording">
         <div class="ticks" aria-hidden="true">${m.items.filter(i => i.state !== 'dismissed').map(i => `<i class="${i.state}" style="left:${i.s / take.dur * 100}%"></i>`).join('')}</div></div><span class="t" id="t">${clock(pos)} / ${clock(take.dur)}</span></section>
-      <div id="job"></div>
-      ${ready ? `<section class="pair">${c.good ? `<div class="good"><h2>You did this well</h2><h3>${esc(c.good.title)}</h3><p>${esc(c.good.text)}</p></div>` : ''}<div class="fix"><h2>One thing to work on</h2><h3>${esc(c.fix.title)}</h3><p>${esc(c.fix.text)}</p></div></section>` : ''}
-      <dl class="stats"><div><dt>Fillers</dt><dd>${m.heard || m.fillers ? m.fillers : '–'}</dd><small>${m.possible ? `plus ${m.possible} possible` : m.heard ? 'found or marked' : 'marked by you'}</small></div>
-        <div><dt>Fillers a minute</dt><dd>${r1(m.fpm)}</dd><small>${m.possible ? 'not counting possibles' : '&nbsp;'}</small></div>
-        <div><dt>Words a minute</dt><dd>${m.wpm ? Math.round(m.wpm) : '–'}</dd><small>target ${S.paceMin} to ${S.paceMax}</small></div>
-        <div><dt>Long pauses</dt><dd>${m.long.length}</dd><small>${S.longPause} seconds or more</small></div></dl>
+      <div id="job"></div><div id="say"></div>
       <button class="btn big wide" id="again">${icon('mic')}Try again</button>
       ${compare(m, pm)}
-      <section class="card marker" ${take.blob ? '' : 'hidden'}><h2>Heard one I missed?</h2><p>Play the recording and tap the word as it happens.</p><div class="tapchips">${S.fillers.map(f => `<button data-mark="${esc(f.text)}">${esc(f.text)}</button>`).join('')}</div></section>
-      ${take.words ? `<section class="card"><h2>Transcript</h2><p class="key"><span class="fil counted">counted</span> <span class="fil possible">possible</span> Tap any word to change it.</p><div class="words">${transcript(m)}</div><p class="note">Written by a small tool on your phone. It mishears some words, and Nigerian accents more than American ones. That is its limit, not yours.</p></section>` : ''}
-      ${take.captions ? `<details class="card"><summary>What Chrome’s live captions heard</summary><p>${esc(take.captions)}</p></details>` : ''}
-      <p class="note center">${when(take.at)}. This recording is stored only on this phone.</p><button class="btn quiet wide" id="dl" ${take.blob ? '' : 'hidden'}>Save the audio file</button>`;
+      ${take.words ? `<section class="card"><h2>What you said</h2><p class="key"><span class="fil counted">filler</span> <span class="fil possible">possible</span> Tap any word to change it.</p><div class="words">${transcript(m)}</div>${take.by === 'groq' ? '' : `<p class="note">Written by the small tool on your phone, which mishears a lot.</p>${groq.on && take.blob ? '<button class="btn quiet wide" id="redo">Get a better transcript from Groq</button>' : ''}`}</section>` : ''}
+      <details class="card" data-d="n"><summary>The numbers<small>${line}</small></summary>
+        <dl class="stats"><div><dt>Fillers</dt><dd>${m.heard || m.fillers ? m.fillers : '–'}</dd><small>${m.possible ? `plus ${m.possible} possible` : m.heard ? 'found or marked' : 'marked by you'}</small></div>
+        <div><dt>Fillers a minute</dt><dd>${r1(m.fpm)}</dd><small>${m.possible ? 'not counting possibles' : '&nbsp;'}</small></div>
+        <div><dt>Words a minute</dt><dd>${m.wpm ? Math.round(m.wpm) : '–'}</dd><small>target ${S.paceMin} to ${S.paceMax}</small></div>
+        <div><dt>Long pauses</dt><dd>${m.long.length}</dd><small>${S.longPause} seconds or more</small></div></dl></details>
+      <details class="card marker" data-d="m" ${take.blob ? '' : 'hidden'}><summary>Heard a filler I missed?</summary><p>Play the recording and tap the word as it happens.</p><div class="tapchips">${S.fillers.map(f => `<button data-mark="${esc(f.text)}">${esc(f.text)}</button>`).join('')}</div></details>
+      ${take.captions ? `<details class="card" data-d="c"><summary>What Chrome’s live captions heard</summary><p>${esc(take.captions)}</p></details>` : ''}
+      <p class="note center">${when(take.at)}. The recording is kept only on this phone${take.by === 'groq' ? '. Groq was sent a copy to write this' : ''}.</p><button class="btn quiet wide" id="dl" ${take.blob ? '' : 'hidden'}>Save the audio file</button>`;
+    $$('details[data-d]').forEach(d => { d.open = opened.has(d.dataset.d); d.ontoggle = () => d.open ? opened.add(d.dataset.d) : opened.delete(d.dataset.d); });
+    const rd = $('#redo'); if (rd) rd.onclick = () => { retry(id); analyse(take, { redo: true }); };
     paintJob(); wire(); if (keep) scrollTo(0, y); if (playing) paintPlay();
   }
   function paintPlay() { const b = $('#pp'); if (b) { b.innerHTML = icon(playing ? 'pause' : 'play'); b.setAttribute('aria-label', playing ? 'Pause' : 'Play'); } $$(`[data-play]`).forEach(x => { const a = players.get(x.dataset.play)?.a; x.innerHTML = icon(a && !a.paused ? 'pause' : 'play'); }); }
@@ -146,5 +156,5 @@ export async function resultView(id) {
     });
   }
   draw(); scrollTo(0, 0);
-  if (!take.words && take.blob && engine.ready && !engine.jobs[id]) analyse(take);
+  if (wanted()) analyse(take);
 }

@@ -38,3 +38,7 @@ export async function patchTake(id, fn) {
     t.oncomplete = () => ok(out); t.onerror = t.onabort = () => no(t.error);
   });
 }
+// Kept apart from `store` so that a backup can never contain it.
+export const kvGet = k => tx('kv', 'readonly', s => s.get(k));
+export const kvSet = (k, v) => tx('kv', 'readwrite', s => s.put(v, k));
+export const kvDel = k => tx('kv', 'readwrite', s => s.delete(k));

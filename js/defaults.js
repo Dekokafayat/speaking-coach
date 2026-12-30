@@ -15,7 +15,7 @@ export const SETTINGS = {
   paceMin: 130,
   paceMax: 160,
   longPause: 2,
-  sparQuestions: 4,
+  sparAbout: '', sparQuestions: 4,
   liveCaptions: false,
 };
 

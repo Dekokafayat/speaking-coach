@@ -4,8 +4,9 @@ import { SOUNDS } from './defaults.js';
 import { Mic, decode, speak, hush, voiceFor } from './audio.js';
 import { speech, wavBlob } from './signal.js';
 import { compareSay } from './analysis.js';
-import { engine, hear, getTools } from './engine.js';
-import { toolsCard } from './result.js';
+import { engine, hear, canHear, getTools } from './engine.js';
+import { toolsCard } from './connect.js';
+import { groq, hearSay } from './groq.js';
 import { mouth, MOUTHS } from './mouth.js';
 import { providers } from './providers.js';
 
@@ -31,7 +32,7 @@ export function soundView(id) {
     <div class="bar"><h2>Practice words</h2><label class="switch"><input type="checkbox" id="slow"><span>Slow</span></label></div>
     <div class="says">${s.words.map((w, i) => line(w, s.stress?.[i])).join('')}</div>
     ${s.sentence ? `<h2>In a sentence</h2>${line(s.sentence, '', 'long')}` : ''}${s.twister ? `<h2>Tongue twister</h2>${line(s.twister, '', 'long')}` : ''}
-    <p class="note">“Understood” means the speech tool on your phone recognised the word. It is not a pronunciation score. ${s.stress ? 'It cannot hear which part you stressed, so compare that by ear. ' : ''}Single words are hard for it: in testing it missed about 3 in 10 from the model voice too. It also struggles with some accents. So treat “not understood” as a reason to listen again, not a mark against you. Sentences are a fairer test.</p>`;
+    <p class="note">“Understood” means ${groq.on ? 'Groq' : 'the tool on your phone'} recognised the word. It is not a pronunciation score. ${s.stress ? 'It cannot hear which part you stressed, so compare that by ear. ' : ''}Single words are hard for it${groq.on ? '' : ': in testing it missed about 3 in 10 from the model voice too'}. It also struggles with some accents. So treat “not understood” as a reason to listen again, not a mark against you. Sentences are a fairer test.</p>`;
   const paint = () => { const el = $('#tools'); if (!el) return; el.innerHTML = toolsCard(); const b = $('[data-tools]', el); if (b) b.onclick = getTools; };
   paint(); engine.listeners.add(paint); off = () => engine.listeners.delete(paint);
   main().querySelectorAll('[data-say]').forEach(row => {
@@ -41,6 +42,11 @@ export function soundView(id) {
   });
 }
 
+// Groq first, then the phone's own tools if they are there.
+async function listenTo(pcm) {
+  if (groq.on) try { return await hearSay(wavBlob(pcm)); } catch (e) { if (!engine.ready) throw e; }
+  return (await hear(pcm)).text;
+}
 let active = null;
 async function listen(row, text) {
   if (active) { active.stop(); if (active.row === row) return; }
@@ -64,9 +70,9 @@ async function listen(row, text) {
     const url = URL.createObjectURL(wavBlob(pcm));
     const mineBtn = '<button class="link" data-me>Hear yourself</button>';
     const show = (cls, html) => { v.className = 'verdict ' + cls; v.innerHTML = html + ' ' + mineBtn; $('[data-me]', v).onclick = () => { hush(); own?.pause(); own = new Audio(url); own.play(); }; };
-    if (!engine.ready) return show('', 'Recorded. Get the speech tools above to check it.');
+    if (!canHear()) return show('', 'Recorded. Connect Groq above to check it.');
     show('', 'Checking…');
-    const r = compareSay(text, (await hear(pcm)).text);
+    const r = compareSay(text, await listenTo(pcm));
     let extra = '';
     if (providers.pronunciation) { const p = await providers.pronunciation.score({ pcm, rate: 16000, text }).catch(() => null); if (p) extra = ` Pronunciation: ${Math.round(p.score)} of 100.`; }
     const long = r.total > 3, missed = r.words.filter(w => !w.ok).map(w => w.t);
