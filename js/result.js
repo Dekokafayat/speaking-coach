@@ -2,7 +2,9 @@ import { $, $$, esc, uid, main, go, icon, sheet, head, confirmDelete, toast, whe
 import { store, getTake, patchTake, delTake } from './db.js';
 import { decode, hush } from './audio.js';
 import { wavBlob } from './signal.js';
-import { measure, coach, clock, plural } from './analysis.js';
+import { measure, coach, clock, plural, speedMap, drillNote, heldPauses, fades, isDrill } from './analysis.js';
+import { delivery, FLAT, LIVELY } from './voice.js';
+import { nextUp, wireNext, correctedWord } from './train.js';
 import { engine, analyse, getTools, retry, canHear } from './engine.js';
 import { groq } from './groq.js';
 import { toolsCard } from './connect.js';
@@ -28,7 +30,7 @@ export async function resultView(id) {
   const wanted = () => !take.words && take.blob && canHear() && !engine.jobs[id];
   const on = async () => {
     const t = await getTake(id); if (cur?.id !== id || !t) return;
-    const news = !!t.words !== !!take.words || !!t.coach !== !!take.coach || t.by !== take.by; take = t;
+    const news = !!t.words !== !!take.words || (t.voice === undefined) !== (take.voice === undefined) || !!t.coach !== !!take.coach || t.by !== take.by; take = t;
     if (news) draw(true); else paintJob();
     if (wanted()) analyse(take);
   };
@@ -43,10 +45,10 @@ export async function resultView(id) {
     const j = engine.jobs[id], k = take.coach;
     if (k) return `<section class="pair">${card('good', 'What worked', '', k.good)}${card('fix', 'One thing to fix', k.title, k.fix)}</section>
       ${k.better ? `<section class="card rewrite"><h2>Say it tighter</h2><p class="was">${esc(k.weak)}</p><p class="now2">${esc(k.better)}</p></section>` : ''}`;
-    if (j && !j.error) return take.words ? '<section class="card tools"><h2 class="thinking">Thinking about what you said<i>.</i><i>.</i><i>.</i></h2></section>' : '';
+    if (j && !j.error) return take.words && !isDrill(take.mode) ? '<section class="card tools"><h2 class="thinking">Thinking about what you said<i>.</i><i>.</i><i>.</i></h2></section>' : '';
     if (!take.words && canHear()) return '';
-    const S = store.settings, c = coach(take, measure(take, S), S, prev && measure(prev, S));
-    return `<section class="pair">${c.good ? card('good', 'What worked', c.good.title, c.good.text) : ''}${card('fix', 'One thing to fix', c.fix.title, c.fix.text)}</section>${groq.on && take.words?.length >= 12 ? '<button class="btn quiet wide" data-coach>Get a comment on what you said</button>' : ''}`;
+    const S = tuned(), m = measure(take, S), c = isDrill(take.mode) && drillNote(take, m) || coach(take, m, S, prev && measure(prev, S));
+    return `<section class="pair">${c.good ? card('good', 'What worked', c.good.title, c.good.text) : ''}${c.fix ? card('fix', 'One thing to fix', c.fix.title, c.fix.text) : ''}</section>${groq.on && !isDrill(take.mode) && take.words?.length >= 12 ? '<button class="btn quiet wide" data-coach>Get a comment on what you said</button>' : ''}`;
   }
   function paintJob() {
     const el = $('#job'); if (!el) return; const j = engine.jobs[id];
@@ -80,14 +82,14 @@ export async function resultView(id) {
   }
 
   function draw(keep) {
-    const S = store.settings, m = measure(take, S), pm = prev && measure(prev, S), y = scrollY, pos = audio?.currentTime || 0;
+    const S = tuned(), m = measure(take, S), up = nextUp(take.setup?.plan), pm = prev && measure(prev, S), y = scrollY, pos = audio?.currentTime || 0;
     const line = [m.heard || m.fillers ? plural(m.fillers, 'filler') : null, m.wpm ? `${Math.round(m.wpm)} words a minute` : null, plural(m.long.length, 'long pause')].filter(Boolean).join(', ');
     main().innerHTML = `${head(take.title, '#/', `<button class="iconbtn" id="del" aria-label="Delete this recording">${icon('bin')}</button>`)}
       ${take.blob ? '' : '<p class="note">This one came from a backup, so it has scores but no sound.</p>'}<section class="player" ${take.blob ? '' : 'hidden'}><button class="pbtn big" id="pp" aria-label="Play">${icon('play')}</button><div class="track"><input type="range" id="seek" min="0" max="${take.dur}" step="0.05" value="${pos}" aria-label="Position in the recording">
         <div class="ticks" aria-hidden="true">${m.items.filter(i => i.state !== 'dismissed').map(i => `<i class="${i.state}" style="left:${i.s / take.dur * 100}%"></i>`).join('')}</div></div><span class="t" id="t">${clock(pos)} / ${clock(take.dur)}</span></section>
       <div id="job"></div><div id="say"></div>
-      <button class="btn big wide" id="again">${icon('mic')}Try again</button>
-      ${compare(m, pm)}
+      ${up}<button class="btn ${up ? 'quiet' : 'big'} wide" id="again">${icon('mic')}Try again</button>
+      ${compare(m, pm)}${pausesCard()}${speedCard(S)}${voiceCard()}
       ${take.words ? `<section class="card"><h2>What you said</h2><p class="key"><span class="fil counted">filler</span> <span class="fil possible">possible</span> Tap any word to change it.</p><div class="words">${transcript(m)}</div>${take.by === 'groq' ? '' : `<p class="note">Written by the small tool on your phone, which mishears a lot.</p>${groq.on && take.blob ? '<button class="btn quiet wide" id="redo">Get a better transcript from Groq</button>' : ''}`}</section>` : ''}
       <details class="card" data-d="n"><summary>The numbers<small>${line}</small></summary>
         <dl class="stats"><div><dt>Fillers</dt><dd>${m.heard || m.fillers ? m.fillers : '–'}</dd><small>${m.possible ? `plus ${m.possible} possible` : m.heard ? 'found or marked' : 'marked by you'}</small></div>
@@ -99,7 +101,7 @@ export async function resultView(id) {
       <p class="note center">${when(take.at)}. The recording is kept only on this phone${take.by === 'groq' ? '. Groq was sent a copy to write this' : ''}.</p><button class="btn quiet wide" id="dl" ${take.blob ? '' : 'hidden'}>Save the audio file</button>`;
     $$('details[data-d]').forEach(d => { d.open = opened.has(d.dataset.d); d.ontoggle = () => d.open ? opened.add(d.dataset.d) : opened.delete(d.dataset.d); });
     const rd = $('#redo'); if (rd) rd.onclick = () => { retry(id); analyse(take, { redo: true }); };
-    paintJob(); wire(); if (keep) scrollTo(0, y); if (playing) paintPlay();
+    paintJob(); wire(); wireNext(main()); if (keep) scrollTo(0, y); if (playing) paintPlay();
   }
   function paintPlay() { const b = $('#pp'); if (b) { b.innerHTML = icon(playing ? 'pause' : 'play'); b.setAttribute('aria-label', playing ? 'Pause' : 'Play'); } $$(`[data-play]`).forEach(x => { const a = players.get(x.dataset.play)?.a; x.innerHTML = icon(a && !a.paused ? 'pause' : 'play'); }); }
   function follow() {
@@ -118,6 +120,7 @@ export async function resultView(id) {
   const playAt = async s => { if (!take.blob) return; const a = await ready(); pauseOthers(a); a.currentTime = Math.max(0, s - .4); a.play(); };
 
   function wire() {
+    $$('[data-from]').forEach(b => { b.onclick = () => playAt(+b.dataset.from + .4); });
     $('#pp').onclick = async () => { const a = await ready(); if (a.paused) { pauseOthers(a); a.play(); } else a.pause(); };
     $('#seek').oninput = async e => { const v = +e.target.value; (await ready()).currentTime = v; $('#t').textContent = `${clock(v)} / ${clock(take.dur)}`; };
     $('#again').onclick = () => { leave(); start(take.setup, take); };
@@ -144,17 +147,39 @@ export async function resultView(id) {
       fixWord(+b.dataset.w, +b.dataset.w);
     };
   }
+  const tuned = () => ({ ...store.settings, ...take.aim });
+  const from = (s, label) => take.blob ? `<button class="link" data-from="${s}">${label || 'Listen'}</button>` : '';
+  function pausesCard() {
+    if (take.mode !== 'pause' || !take.words) return ''; const p = heldPauses(take.setup.text, take.words, take.regions); if (!p.length) return '';
+    return `<section class="card"><h2>Your pauses</h2><ul class="held">${p.map(x => `<li class="${x.ok ? 'yes' : x.ok === false ? 'no' : 'na'}"><span>…${esc(x.after)}</span><b>${x.ok ? r1(x.len) + 's' : x.ok === false ? 'ran on' : 'not sure'}</b></li>`).join('')}</ul></section>`;
+  }
+  function speedCard(S) {
+    if (!take.words || take.dur < 15) return ''; const { bars, top } = speedMap(take.words, take.parts); if (bars.length < 3 || !top) return '';
+    const max = take.mode === 'pace' ? take.setup.aim * 1.08 : S.paceMax, hi = Math.max(max * 1.15, ...bars.map(b => b.wpm)), fast = bars.filter(b => b.wpm > max).length;
+    return `<section class="card"><h2>Where you sped up</h2><p>${top.wpm > max ? `Your fastest ten seconds hit <b>${Math.round(top.wpm)}</b> words a minute, from ${clock(top.s)}. ${from(top.s)}` : 'You stayed inside your aim the whole way.'}${take.nudges ? ` It buzzed you ${take.nudges === 1 ? 'once' : take.nudges + ' times'}.` : ''}</p>
+      <div class="speed" role="img" aria-label="Speed through the recording. ${fast} of ${bars.length} stretches were faster than ${Math.round(max)} words a minute.">${bars.map(b => `<i class="${b.wpm > max ? 'hot' : ''}" data-from="${b.s}" style="height:${Math.max(4, b.wpm / hi * 100)}%" title="${Math.round(b.wpm)} words a minute"></i>`).join('')}<hr style="bottom:${max / hi * 100}%"></div>
+      <p class="key"><i class="sw hot"></i>faster than ${Math.round(max)} &nbsp;<i class="sw cool"></i>inside your aim. Tap a bar to hear it.</p></section>`;
+  }
+  function voiceCard() {
+    const v = take.voice; if (!v || take.mode === 'pace' || take.mode === 'pause') return ''; const f = fades(v), n = v.ends.length, k = v.range < FLAT ? 0 : v.range > LIVELY ? 2 : 1;
+    return `<section class="card"><h2>Your voice</h2><p><b>${['Fairly flat', 'Some movement', 'Lively'][k]}.</b> ${['Your voice stayed close to one note. Pick the word that matters in each sentence and lift it.', 'It rises and falls a fair amount.', 'It rises and falls a lot, which is easy to listen to.'][k]} ${k < 2 && v.flat && take.dur > 20 ? from(v.flat.s, 'Hear the flattest part') : ''}</p>
+      ${n >= 3 ? `<p><b>${f.length ? `${f.length} of ${n} endings faded.` : 'Your endings held up.'}</b> ${f.length ? 'The last words got much quieter than the rest. Keep the breath going to the full stop.' : 'You stayed loud enough to the last word.'}</p>${f.length ? `<p class="fades">${f.slice(0, 4).map(e => from(Math.max(e.s, e.e - 2.5), clock(e.e))).join('')}</p>` : ''}` : ''}
+      <p class="note">Measured from pitch and loudness. Noise can throw it off, and it knows nothing about your accent.</p></section>`;
+  }
   async function fixWord(a, b) {
     const old = take.words.slice(a, b + 1), text = old.map(w => w.t).join(' ');
     const r = await sheet(`<h2>Change this word</h2><label class="f">What you actually said<input name="t" value="${esc(text)}" autocomplete="off"></label><button class="btn wide" value="save" data-default>Save</button><button class="btn quiet wide" value="play">Play from here</button><button class="btn quiet wide" value="mark">Mark as a filler</button>`);
     if (!r) return; if (r.v === 'play') return playAt(old[0].s);
     if (r.v === 'mark') return edit(t => { t.marks.push({ id: uid(), label: text.replace(/[.,!?]/g, ''), s: old[0].s }); });
     if (r.f.t.trim() === text) return;
+    if (a === b) correctedWord(old[0].t, r.f.t).catch(() => {});
     edit(t => { // spread the new words over the same stretch of time
       const nw = r.f.t.trim().split(/\s+/).filter(Boolean), s = old[0].s, d = (old[old.length - 1].e - s) / Math.max(1, nw.length);
       t.words.splice(a, b - a + 1, ...nw.map((w, i) => ({ t: w, s: s + i * d, e: s + (i + 1) * d })));
     });
   }
   draw(); scrollTo(0, 0);
+  // Recordings from before this existed get their voice measured the first time they are opened.
+  if (take.words && take.voice === undefined && take.blob && !engine.jobs[id]) decode(take.blob).then(p => delivery(p, () => new Promise(r => setTimeout(r)))).catch(() => null).then(v => patchTake(id, t => { t.voice = v; })).then(t => { if (cur?.id === id && t) { take = t; draw(true); } });
   if (wanted()) analyse(take);
 }

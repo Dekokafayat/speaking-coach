@@ -1,5 +1,7 @@
 // Turns words + timings into counts, pace and one-win-one-fix feedback. No DOM.
 import { pauses } from './signal.js';
+import { FLAT, FADE } from './voice.js';
+export const fades = v => v.ends.filter(e => e.drop > FADE);
 
 export const norm = t => t.toLowerCase().replace(/[’‘]/g, "'").replace(/[^a-z0-9' ]/g, ' ').replace(/\s+/g, ' ').trim();
 const UM = /^(u+m+|e+r?m+|h+m+|a+h?m+)$/, UH = /^(u+h+|e+r+|a+h+|e+h+)$/;
@@ -185,9 +187,89 @@ export const plainText = take => { // transcript as the coach reads it
   return ps ? ps.map(p => `Q: ${p.q}\nA: ${w.filter(x => x.s >= p.s - .3 && x.s < p.e + .3).map(x => x.t).join(' ')}`).join('\n') : w.map(x => x.t).join(' ');
 };
 export function facts(take, m, S) {
-  const top = topFiller(m.items), out = [`spoke for ${Math.round(m.span)} seconds${take.limit ? ` of ${take.limit} available` : ''}`];
+  const um = topFiller(m.items), out = [`spoke for ${Math.round(m.span)} seconds${take.limit ? ` of ${take.limit} available` : ''}`];
   if (m.wpm) out.push(`${Math.round(m.wpm)} words a minute (their target is ${S.paceMin} to ${S.paceMax})`);
-  out.push(m.fillers ? `${m.fillers} filler words, ${f1(m.fpm || 0)} a minute, mostly "${top[0]}" (more than about 5 a minute is distracting)` : 'no filler words found');
+  out.push(m.fillers ? `${m.fillers} filler words, ${f1(m.fpm || 0)} a minute, mostly "${um[0]}" (more than about 5 a minute is distracting)` : 'no filler words found');
   out.push(m.long.length ? `${plural(m.long.length, 'pause')} of ${S.longPause} seconds or more` : 'no long pauses');
+  const top = take.words && m.span > 20 && speedMap(take.words, take.parts).top;
+  if (top && top.wpm > S.paceMax * 1.15) out.push(`their fastest ten seconds hit ${Math.round(top.wpm)} words a minute, starting at ${clock(top.s)}`);
+  if (take.voice) { const f = fades(take.voice); if (take.voice.range < FLAT) out.push('their voice stayed fairly flat'); if (f.length >= 2 && f.length / take.voice.ends.length > .3) out.push(`${f.length} of ${take.voice.ends.length} sentence endings faded away`); }
   return out.join('; ') + '.';
+}
+
+// ---- Reading aloud: line up the page with what was heard ----
+const flat = list => list.flatMap((t, i) => plain(t).map(w => ({ w: soft(w), i })));
+export function lineUp(target, words) { // for each word on the page, the heard word it matches, or -1
+  const A = flat(target), B = flat(words.map(w => w.t)), n = A.length, m = B.length, L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = A[i].w === B[j].w ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const out = target.map(() => -1);
+  for (let i = 0, j = 0; i < n && j < m;) { if (A[i].w === B[j].w) { out[A[i].i] = B[j].i; i++; j++; } else if (L[i + 1][j] >= L[i][j + 1]) i++; else j++; }
+  return out;
+}
+export const pageWords = text => text.split(/\s+/).filter(w => norm(w));
+export const matched = (text, words) => { const p = pageWords(text), l = lineUp(p, words); return p.length ? l.filter(x => x >= 0).length / p.length : 0; };
+
+// Each "/" on the page: was there really a silence there?
+export function heldPauses(text, words, regions, min = .35) {
+  const page = [], marks = []; for (const t of text.split(/\s+/)) { if (t === '/') marks.push(page.length); else if (norm(t)) page.push(t); }
+  const l = lineUp(page, words), quiet = pauses(regions, .12);
+  return marks.filter(k => k > 0 && k < page.length).map(k => {
+    const a = words[l[k - 1]], b = words[l[k]], after = page.slice(Math.max(0, k - 3), k).join(' ');
+    if (!a || !b) return { k, after, ok: null, len: 0 };
+    const len = quiet.filter(q => q.e > a.s + .05 && q.s < b.e - .05 && (q.s + q.e) / 2 > a.s && (q.s + q.e) / 2 < b.e).reduce((x, q) => Math.max(x, q.e - q.s), 0);
+    return { k, after, ok: len >= min, len };
+  });
+}
+
+// Words that came out as something else. Skipped lines and small common words do not count.
+const SMALL = new Set('that this with from have they them their there then than were been what when your will would could should about just into only very some more most also because each every other these those which where while'.split(' '));
+export function misheard(text, words) {
+  const page = pageWords(text.replace(/\s\/\s/g, ' ')), l = lineUp(page, words), out = [];
+  if (page.length < 8 || l.filter(x => x >= 0).length / page.length < .6) return out; // they were not reading the page
+  for (let i = 1; i < page.length - 1; i++) {
+    const w = norm(page[i]); if (l[i] >= 0 || l[i - 1] < 0 || l[i + 1] !== l[i - 1] + 2 || w.length < 4 || /\d/.test(w) || SMALL.has(w)) continue;
+    out.push({ w, as: norm(words[l[i] < 0 ? l[i - 1] + 1 : l[i]].t) });
+  }
+  return out;
+}
+
+// ---- Speed through a take, in ten-second windows ----
+export function speedMap(words, parts) {
+  const all = words.filter(w => norm(w.t) && !hesitation(w.t)), bars = []; let top = null;
+  const total = parts.reduce((a, p) => a + p.e - p.s, 0), step = Math.max(2.5, total / 24);
+  for (const p of parts) {
+    const w = all.filter(x => x.s >= p.s - .3 && x.s < p.e + .3); if (w.length < 8) continue;
+    const a = w[0].s, z = w[w.length - 1].e; if (z - a < 6) continue;
+    const rate = (s, e) => { const lo = Math.max(a, s), hi = Math.min(z, e); return w.filter(x => (x.s + x.e) / 2 >= lo && (x.s + x.e) / 2 < hi).length / (hi - lo) * 60; };
+    const n = Math.max(1, Math.round((z - a) / step)), len = (z - a) / n;
+    for (let i = 0; i < n; i++) { const c = a + (i + .5) * len; bars.push({ s: a + i * len, e: a + (i + 1) * len, wpm: rate(c - 5, c + 5) }); }
+    for (const x of w) if (x.s + 10 <= z || x === w[0]) { const e = Math.min(z, x.s + 10), v = w.filter(y => y.s >= x.s && y.e <= e + .1).length / (e - x.s) * 60; if (!top || v > top.wpm) top = { s: x.s, e, wpm: v }; }
+  }
+  return { bars, top };
+}
+
+// ---- Paced reading: when each word is due, longer for long words and full stops ----
+export function schedule(text, wpm) {
+  const page = text.split(/\s+/).filter(Boolean), w = page.map(t => Math.max(1, (norm(t).match(/[aeiouy]+/g) || []).length) + .6 + (/[.?!]["”’)]?$/.test(t) ? 2.5 : /[,;:]$/.test(t) ? 1 : 0));
+  const k = page.length / wpm * 60 / w.reduce((a, b) => a + b, 0); let at = 0;
+  return page.map((t, i) => { const s = at; at += w[i] * k; return { t, s, e: at }; });
+}
+export const isDrill = mode => ['pace', 'pause', 'check'].includes(mode);
+
+// Drills are measured against the page, so they get plain feedback rather than an opinion.
+export function drillNote(take, m) {
+  const st = take.setup, two = (title, text) => ({ title, text });
+  if (m.span < 5 || m.quiet) return null;
+  if (st.mode === 'check') return { good: two('Saved', 'You will hear it next to your later ones. Same page, same reader, so the difference is all you.'), fix: null };
+  if (st.mode === 'pause') {
+    if (!take.words) return null;
+    const p = heldPauses(st.text, take.words, take.regions), ok = p.filter(x => x.ok).length, miss = p.filter(x => x.ok === false);
+    return { good: ok ? two(`You held ${ok} of ${p.length} pauses`, ok === p.length ? 'Every one of them. That is what calm sounds like.' : 'Listen back to one of them. It feels long to you and normal to everyone else.') : null,
+      fix: miss.length ? two('Stop, then breathe', `You ran straight on after “${miss[0].after.replace(/[.,?!]$/, '')}”. Close your mouth there and count one in your head.`) : ok === p.length ? two('Make them longer', 'Try it again and hold each one for a full second.') : two('Read it as written', 'Some lines did not match the page, so those pauses could not be checked.') };
+  }
+  if (!m.wpm) return null;
+  const v = Math.round(m.wpm), a = st.aim, over = v / a - 1, top = take.words && speedMap(take.words, take.parts).top;
+  if (over > .08) return { good: null, fix: two('Let the highlight lead', `You read at ${v} words a minute and the aim was ${a}. Keep your eyes on the highlighted word, not the one after it, and stop fully at each full stop.`) };
+  return { good: two(over < -.1 ? 'Slower than the aim, and that’s fine' : 'Right on pace', `${v} words a minute. The aim was ${a}.`),
+    fix: top && top.wpm > a * 1.15 ? two('Smooth out the rush', `Around ${clock(top.s)} you hit ${Math.round(top.wpm)}. Try again and keep that part level with the rest.`) : two('Now make it sound like you', 'Read it again as if you are telling a friend, at the same speed.') };
 }

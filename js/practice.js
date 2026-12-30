@@ -2,7 +2,9 @@ import { $, $$, esc, uid, pick, main, go, icon, toast, sheet, head, confirmDelet
 import { store, save, putTake } from './db.js';
 import { Mic, decode, speak, hush, awake, captions, captionsPossible } from './audio.js';
 import { RATE, speech, wavBlob } from './signal.js';
-import { clock, parseBank, bulletCues } from './analysis.js';
+import { clock, parseBank, bulletCues, schedule } from './analysis.js';
+import { PaceMeter } from './voice.js';
+import { aims, markDone, showMarks } from './train.js';
 import { canHear, analyse } from './engine.js';
 import { groq, transcribe, nextQuestion } from './groq.js';
 
@@ -41,9 +43,9 @@ async function countdown(s, secs, eyebrow, title) {
 }
 
 // Records until time, a tap, or cancel. `body` is the middle of the screen.
-async function record(s, { body, limit, hard, label = 'Stop', wire }) {
+async function record(s, { body, limit, hard, label = 'Stop', wire, nudge }) {
   s.el.innerHTML = `${bar(`<span class="clock" role="timer">${limit ? clock(limit) : '0:00'}</span>`)}<div class="stagebody">${body}</div>
-    <p class="livecap" hidden></p><p class="hint" role="status" hidden></p>
+    <p class="livecap" hidden></p><p class="hint" role="status" hidden></p><p class="slow" role="status"></p>
     <div class="stagefoot"><div class="meter" aria-hidden="true">${'<i></i>'.repeat(21)}</div><button class="stop">${icon('stop')}<span>${label}</span></button></div>`;
   wireX(s);
   if (store.settings.liveCaptions && captionsPossible) {
@@ -53,7 +55,13 @@ async function record(s, { body, limit, hard, label = 'Stop', wire }) {
   s.mic.start();
   const t0 = performance.now(), bars = $$('.meter i', s.el), clk = $('.clock', s.el), hint = $('.hint', s.el);
   const undo = wire?.(s.el);
-  let peak = 0;
+  let peak = 0, nudges = 0, over = 0, checked = 0, quietTill = 0;
+  const max = nudge && store.settings.paceNudge ? aims().paceMax * 1.15 : 0, pace = max ? new PaceMeter(s.mic.ctx.sampleRate) : null, slow = $('.slow', s.el);
+  const watch = t => { // a buzz only after three fast seconds in a row, then leave them alone for a while
+    pace.push(s.mic.fresh()); if (t - checked < 1) return; checked = t; if (t > quietTill - 7) slow.textContent = '';
+    const v = pace.wpm(); over = v && v > max ? over + 1 : 0;
+    if (over >= 3 && t > quietTill) { nudges++; over = 0; quietTill = t + 10; slow.textContent = 'Slow down. Take a breath.'; navigator.vibrate?.([90, 60, 90]); }
+  };
   await new Promise(ok => {
     let on = true; const end = () => { if (on) { on = false; clearInterval(iv); ok(); } };
     const tick = () => {
@@ -62,6 +70,7 @@ async function record(s, { body, limit, hard, label = 'Stop', wire }) {
       if (limit) { const left = limit - t; clk.textContent = left >= 0 ? clock(Math.ceil(left)) : '+' + clock(-left); clk.classList.toggle('over', left < 0); clk.classList.toggle('near', left <= 10); }
       else clk.textContent = clock(t);
       const mute = t > 5 && peak < .12; hint.hidden = !mute; if (mute && !hint.textContent) hint.textContent = 'I can’t hear you. Is something covering the microphone?';
+      if (pace) watch(t);
       if (hard && t >= hard) end();
     };
     const iv = setInterval(tick, 66);
@@ -69,21 +78,21 @@ async function record(s, { body, limit, hard, label = 'Stop', wire }) {
   });
   undo?.();
   const blob = await s.mic.stop(), cap = s.cap?.stop(); s.cap = null;
-  return { blob, cap: cap?.text || '' };
+  return { blob, cap: cap?.text || '', nudges };
 }
 
 const saving = (s, t = 'Saving on your phone…') => { s.el.innerHTML = `<div class="prep"><p class="lead">${t}</p></div>`; };
 
-async function finish(s, setup, prev, { blob, pcm, parts, asked, cap, words }) {
+async function finish(s, setup, prev, { blob, pcm, parts, asked, cap, words, nudges }) {
   saving(s);
   pcm ??= await decode(blob);
   if (pcm.length < RATE * .7) { s.close(); toast('That was too short to keep.'); return; }
   const id = uid(), dur = pcm.length / RATE;
   const take = { id, at: Date.now(), mode: setup.mode, title: setup.title, setup: { ...setup, ...(asked && { asked }) }, limit: setup.limit || null, blob, dur,
-    parts: parts || [{ s: 0, e: dur }], regions: speech(pcm), words: null, ums: null, marks: [], states: {}, captions: cap || '',
+    parts: parts || [{ s: 0, e: dur }], regions: speech(pcm), words: null, ums: null, aim: aims(), nudges: nudges || 0, marks: [], states: {}, captions: cap || '',
     group: prev?.group || id, prevId: prev?.id || null };
   try { await putTake(take); } catch { s.close(); toast('Could not save. Your phone may be out of space.'); return; }
-  s.close(); go('#/take/' + id);
+  await markDone(setup.plan).catch(() => {}); s.close(); go('#/take/' + id);
   if (canHear()) analyse(take, { pcm, words });
 }
 
@@ -94,7 +103,7 @@ export async function start(setup, prev) {
     const mic = await new Mic().open();
     if (s.cancelled) return mic.close();
     s.mic = mic;
-    await ({ speak: runSpeak, present: runPresent, spar: runSpar }[setup.mode])(s, setup, prev);
+    await ({ speak: runSpeak, present: runPresent, spar: runSpar, pace: runPace, pause: runPage, check: runPage }[setup.mode])(s, setup, prev);
   } catch (e) {
     if (s.cancelled) return;
     s.close(); console.error(e);
@@ -105,7 +114,7 @@ export async function start(setup, prev) {
 // ---------- Speak ----------
 async function runSpeak(s, setup, prev) {
   await countdown(s, store.settings.prep, 'Get your first line ready', setup.title); if (s.cancelled) return;
-  const r = await record(s, { limit: setup.limit, hard: setup.limit, body: `<h1 class="topic">${esc(setup.title)}</h1>` });
+  const r = await record(s, { nudge: true, limit: setup.limit, hard: setup.limit, body: `<h1 class="topic">${esc(setup.title)}</h1>` });
   if (!s.cancelled) await finish(s, setup, prev, r);
 }
 let topic = null, limit = null;
@@ -130,7 +139,7 @@ async function runPresent(s, setup, prev) {
     ? `<ul class="cues">${bulletCues(setup.text).map(c => `<li>${esc(c)}</li>`).join('')}</ul>`
     : `<div class="prompter" tabindex="0"><div class="pad"></div>${lines.map(l => l ? `<p>${esc(l)}</p>` : '').join('')}<div class="pad low"></div></div>
        <div class="pctl"><button data-s="-">Slower</button><button data-s="p">Pause</button><button data-s="+">Faster</button><button data-z="-" aria-label="Smaller text">A−</button><button data-z="+" aria-label="Bigger text">A+</button></div>`;
-  const r = await record(s, { limit: setup.limit, hard: setup.limit * 1.5, body, label: 'Finish', wire: el => {
+  const r = await record(s, { nudge: true, limit: setup.limit, hard: setup.limit * 1.5, body, label: 'Finish', wire: el => {
     const p = $('.prompter', el); if (!p) { const ul = $('.cues', el); ul.onclick = e => e.target.closest('li')?.classList.toggle('done'); return; }
     let rate = 1, run = true, y = 0, last = performance.now(), size = store.settings.prompterSize || 30, raf, held = 0;
     p.style.fontSize = size + 'px';
@@ -174,6 +183,29 @@ export function scriptView(id) {
   $('#go').onclick = () => { ch(); if (!s.text.trim()) { toast('Paste your script or points first.'); return $('#text').focus(); } start({ mode: 'present', title: s.title, text: s.text, view: s.view, limit: Math.round(s.minutes * 60) }); };
 }
 
+// ---------- Reading drills ----------
+const sizes = '<div class="pctl"><button data-z="-" aria-label="Smaller text">A−</button><button data-z="+" aria-label="Bigger text">A+</button></div>';
+function sizing(el, p) { let size = store.settings.prompterSize || 30; p.style.fontSize = size + 'px'; $('.pctl', el).onclick = e => { const b = e.target.closest('button'); if (!b) return; size = Math.max(20, Math.min(52, size + (b.dataset.z === '+' ? 3 : -3))); p.style.fontSize = size + 'px'; store.settings.prompterSize = size; save('settings'); }; }
+async function runPace(s, setup, prev) { // the highlight sets the speed
+  await countdown(s, 3, `${setup.aim} words a minute`, 'Stay with the highlight'); if (s.cancelled) return;
+  const plan = schedule(setup.text, setup.aim), end = plan.at(-1).e;
+  const r = await record(s, { hard: end * 1.8 + 15, label: 'Finish', body: `<div class="prompter paced"><p>${plan.map(w => `<span>${esc(w.t)}</span>`).join(' ')}</p><div class="pad low"></div></div>${sizes}`, wire: el => {
+    const p = $('.prompter', el), sp = $$('span', p), t0 = performance.now() + 400; let at = -1, raf; sizing(el, p);
+    const step = now => {
+      const t = (now - t0) / 1000; let i = at; while (i + 1 < plan.length && plan[i + 1].s <= t) i++; if (t > end + .3) i = plan.length;
+      if (i !== at) { sp.forEach((x, k) => { x.className = k < i ? 'past' : k === i ? 'on' : ''; }); const x = sp[Math.min(i, sp.length - 1)]; if (x) { const y = x.offsetTop - p.clientHeight * .32; if (Math.abs(p.scrollTop - y) > 8) p.scrollTo({ top: y, behavior: 'smooth' }); } at = i; }
+      raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step); return () => cancelAnimationFrame(raf);
+  } });
+  if (!s.cancelled) await finish(s, setup, prev, r);
+}
+async function runPage(s, setup, prev) { // a still page, read at your own speed
+  const pause = setup.mode === 'pause'; await countdown(s, 3, pause ? 'Hold every gold mark' : 'Read it the way you’d really say it', setup.title); if (s.cancelled) return;
+  const r = await record(s, { hard: 240, label: 'Finish', body: `<div class="prompter still">${setup.text.split(/\n\s*\n/).map(p => `<p>${showMarks(p)}</p>`).join('')}</div>${sizes}`, wire: el => sizing(el, $('.prompter', el)) });
+  if (!s.cancelled) await finish(s, setup, prev, r);
+}
+
 // ---------- Spar ----------
 export function chooseNext(p, bank, used, last) {
   // The rule: every opening question gets one follow-up, picked by how long you spoke.
@@ -209,18 +241,18 @@ async function runSpar(s, setup, prev) {
     wireX(s);
     await Promise.race([speak(next.q), new Promise(ok => { $('[data-skip]', s.el).onclick = ok; s.whenCancelled(ok); })]);
     hush(); if (s.cancelled) return; await wait(150);
-    const r = await record(s, { hard: 180, label: n + 1 < N ? 'Done answering' : 'Finish', body: `<p class="lead">${esc(p.name)}</p><h1 class="topic">${esc(next.q)}</h1>` });
+    const r = await record(s, { nudge: true, hard: 180, label: n + 1 < N ? 'Done answering' : 'Finish', body: `<p class="lead">${esc(p.name)}</p><h1 class="topic">${esc(next.q)}</h1>` });
     if (s.cancelled) return;
     const pcm = await decode(r.blob), regs = speech(pcm), spoke = regs.length ? regs[regs.length - 1].e - regs[0].s : 0;
     const heard = groq.on ? transcribe(r.blob, regs).catch(() => null) : null;
-    pieces.push({ q: next.q, pcm, cap: r.cap, heard }); history.push({ question: next.q, seconds: spoke, heard }); last = { ...next, spoke };
+    pieces.push({ q: next.q, pcm, cap: r.cap, heard, nudges: r.nudges }); history.push({ question: next.q, seconds: spoke, heard }); last = { ...next, spoke };
   }
   const gap = RATE * .5, all = new Float32Array(pieces.reduce((a, x) => a + x.pcm.length + gap, 0)), parts = []; let at = 0;
   for (const x of pieces) { all.set(x.pcm, at); parts.push({ s: at / RATE, e: (at + x.pcm.length) / RATE, q: x.q }); at += x.pcm.length + gap; }
   saving(s, 'Finishing up…');
   const got = groq.on ? await Promise.race([Promise.all(pieces.map(x => x.heard)), wait(12000)]) : null; if (s.cancelled) return;
   const words = got?.every(Boolean) ? got.flatMap((w, i) => w.map(x => ({ ...x, s: Math.min(x.s + parts[i].s, parts[i].e - .02), e: Math.min(x.e + parts[i].s, parts[i].e) }))) : undefined;
-  await finish(s, setup, prev, { words, blob: wavBlob(all), pcm: all, parts, asked: pieces.map(x => x.q), cap: pieces.map(x => x.cap).filter(Boolean).join(' ') });
+  await finish(s, setup, prev, { words, nudges: pieces.reduce((a, x) => a + x.nudges, 0), blob: wavBlob(all), pcm: all, parts, asked: pieces.map(x => x.q), cap: pieces.map(x => x.cap).filter(Boolean).join(' ') });
 }
 export function sparView() {
   main().innerHTML = `${head('Spar')}<p class="intro">They ask out loud, you answer, they come back at you. ${store.settings.sparQuestions} questions a round.</p>

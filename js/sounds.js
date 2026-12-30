@@ -9,7 +9,14 @@ import { toolsCard } from './connect.js';
 import { groq, hearSay } from './groq.js';
 import { mouth, MOUTHS } from './mouth.js';
 import { providers } from './providers.js';
+import { doneBar, missedSay } from './train.js';
 
+export const sayLine = (t, k, cls = '') => t ? `<div class="say ${cls}" data-say="${esc(t)}"><button class="pbtn" data-hear aria-label="Hear: ${esc(t)}">${icon('sound')}</button><span class="st">${esc(k || t)}</span><button class="pbtn rec" data-rec aria-label="Say: ${esc(t)}">${icon('mic')}</button><div class="verdict" role="status"></div></div>` : '';
+export const wireSay = root => root.querySelectorAll('[data-say]').forEach(row => {
+  const text = row.dataset.say;
+  $('[data-hear]', row).onclick = () => { own?.pause(); speak(text, $('#slow')?.checked ? .7 : 1); };
+  $('[data-rec]', row).onclick = () => listen(row, text);
+});
 export function today() { const d = new Date(), n = Math.floor((d - d.getTimezoneOffset() * 6e4) / 864e5); return store.sounds[n % store.sounds.length]; }
 let mic = null, own = null, off = null;
 export function leaveSounds() { mic?.close(); mic = null; hush(); own?.pause(); own = null; off?.(); off = null; }
@@ -25,21 +32,16 @@ export function soundsView() {
 export function soundView(id) {
   leaveSounds();
   const s = store.sounds.find(x => x.id === id); if (!s) return go('#/sounds');
-  const line = (t, k, cls = '') => t ? `<div class="say ${cls}" data-say="${esc(t)}"><button class="pbtn" data-hear aria-label="Hear: ${esc(t)}">${icon('sound')}</button><span class="st">${esc(k || t)}</span><button class="pbtn rec" data-rec aria-label="Say: ${esc(t)}">${icon('mic')}</button><div class="verdict" role="status"></div></div>` : '';
   main().innerHTML = `${head(s.name, '#/sounds', `<a class="iconbtn" href="#/sound-edit/${esc(s.id)}" aria-label="Edit this sound">${icon('edit')}</a>`)}
     <section class="card howto">${mouth(s.mouth)}<ol>${s.how.map(h => `<li>${esc(h)}</li>`).join('')}</ol></section>
     <div id="tools"></div>
     <div class="bar"><h2>Practice words</h2><label class="switch"><input type="checkbox" id="slow"><span>Slow</span></label></div>
-    <div class="says">${s.words.map((w, i) => line(w, s.stress?.[i])).join('')}</div>
-    ${s.sentence ? `<h2>In a sentence</h2>${line(s.sentence, '', 'long')}` : ''}${s.twister ? `<h2>Tongue twister</h2>${line(s.twister, '', 'long')}` : ''}
+    <div class="says">${s.words.map((w, i) => sayLine(w, s.stress?.[i])).join('')}</div>
+    ${s.sentence ? `<h2>In a sentence</h2>${sayLine(s.sentence, '', 'long')}` : ''}${s.twister ? `<h2>Tongue twister</h2>${sayLine(s.twister, '', 'long')}` : ''}
     <p class="note">“Understood” means ${groq.on ? 'Groq' : 'the tool on your phone'} recognised the word. It is not a pronunciation score. ${s.stress ? 'It cannot hear which part you stressed, so compare that by ear. ' : ''}Single words are hard for it${groq.on ? '' : ': in testing it missed about 3 in 10 from the model voice too'}. It also struggles with some accents. So treat “not understood” as a reason to listen again, not a mark against you. Sentences are a fairer test.</p>`;
   const paint = () => { const el = $('#tools'); if (!el) return; el.innerHTML = toolsCard(); const b = $('[data-tools]', el); if (b) b.onclick = getTools; };
   paint(); engine.listeners.add(paint); off = () => engine.listeners.delete(paint);
-  main().querySelectorAll('[data-say]').forEach(row => {
-    const text = row.dataset.say;
-    $('[data-hear]', row).onclick = () => { own?.pause(); speak(text, $('#slow').checked ? .7 : 1); };
-    $('[data-rec]', row).onclick = () => listen(row, text);
-  });
+  wireSay(main()); doneBar();
 }
 
 // Groq first, then the phone's own tools if they are there.
@@ -73,6 +75,7 @@ async function listen(row, text) {
     if (!canHear()) return show('', 'Recorded. Connect Groq above to check it.');
     show('', 'Checking…');
     const r = compareSay(text, await listenTo(pcm));
+    row.dispatchEvent(new CustomEvent('heard', { detail: r })); if (groq.on && !row.closest('.mine')) missedSay(text, r).catch(() => {});
     let extra = '';
     if (providers.pronunciation) { const p = await providers.pronunciation.score({ pcm, rate: 16000, text }).catch(() => null); if (p) extra = ` Pronunciation: ${Math.round(p.score)} of 100.`; }
     const long = r.total > 3, missed = r.words.filter(w => !w.ok).map(w => w.t);

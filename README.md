@@ -4,6 +4,8 @@ A free speaking coach that installs from the browser. Each person connects their
 
 Four modes: **Speak** (a topic and a clock), **Present** (teleprompter or bullets), **Spar** (a client, interviewer or tough audience asks out loud) and **Sounds** (one a day). Each recording gets playback, a transcript, fillers, pace, long pauses, one thing done well and one thing to work on.
 
+A **12-week plan** (84 days, about ten minutes each) strings these together with three drills: **Paced reading**, **Pause practice** and **Your tricky words**. The speed aim drops every two weeks. Days only move on when finished. **Before and after** is one fixed page, read on days 1, 30, 60 and 84.
+
 ## Put it online
 
 In the repository: Settings, Pages, "Deploy from a branch", `main`, `/ (root)`. There is no build step.
@@ -25,6 +27,13 @@ Without Groq, an optional download runs everything on the phone. It is slower an
 
 Whisper drops most ums. Showing it a sample sentence full of them (`STYLE` in `js/groq.js`) fixes that: on 10 short Nigerian clips with 19 ums, the large model went from 2 to 21, about 4 of them extra. Measured on a local copy of the same model.
 
+## How the new measures were checked
+
+- Live speed nudge (`PaceMeter` in `js/voice.js`): counts syllable pulses. Across 95 test clips, some sped up artificially, it correlated 0.84 with true speed. At a 180 limit it flagged 23 of 26 fast clips and 2 of 45 slower ones, averaged over each clip.
+- Pitch: median error under 0.1 semitone against Praat on 35 clips, with about 10% of frames far off. "Flat" and "faded" cut-offs come from the spread of those voices, not from a listening study.
+- Pauses: 15 of 15 judged correctly on four synthetic readings.
+- Tricky words come from the transcript, so some are the tool's mistakes. The user decides which to keep.
+
 ## Honest limits
 
 - There is no pronunciation score. "Understood" only means Whisper recognised the word.
@@ -37,8 +46,9 @@ Whisper drops most ums. Showing it a sample sentence full of them (`STYLE` in `j
 
 `js/providers.js` has an empty `pronunciation` slot. To use a different service, replace `js/groq.js`. Never put a key in this code: it is public.
 
+- `js/plan.js`: the plan's days and speeds. `js/passages.js`: what the drills read
 - `js/defaults.js`: starting topics, questions, sounds and fillers
 - `js/signal.js`, `js/analysis.js`: all the measuring, with tests in `tools/`
 - `src/engine.js`: the speech worker. Build with `cd tools && npm install && npm run build`, then update its size in `js/engine.js` and raise `speaking-coach-tools-v1` to `v2` in both `js/engine.js` and `sw.js`
-- `sw.js`: offline use. Raise `speaking-coach-app-v3` each time you publish a change, or phones keep the old version. It also adds the headers that let the engine use several cores, since GitHub Pages cannot
+- `sw.js`: offline use. Raise `speaking-coach-app-v4` each time you publish a change, or phones keep the old version. It also adds the headers that let the engine use several cores, since GitHub Pages cannot
 - Tests: `cd tools && npm test`

@@ -1,5 +1,7 @@
 // Recordings, scores and settings live in this browser only (IndexedDB).
 import { SETTINGS, TOPICS, PERSONAS, SOUNDS, DEFAULT_SCRIPT } from './defaults.js';
+import { NEW_PLAN } from './plan.js';
+import { PACE, PAUSE } from './passages.js';
 let dbp;
 const open = () => (dbp ??= new Promise((ok, no) => {
   const r = indexedDB.open('speaking-coach', 1);
@@ -14,7 +16,7 @@ async function tx(store, mode, fn) {
   });
 }
 const clone = v => JSON.parse(JSON.stringify(v));
-export const DEFAULTS = { settings: SETTINGS, topics: TOPICS, personas: PERSONAS, sounds: SOUNDS, scripts: [DEFAULT_SCRIPT] };
+export const DEFAULTS = { settings: SETTINGS, topics: TOPICS, personas: PERSONAS, sounds: SOUNDS, scripts: [DEFAULT_SCRIPT], plan: NEW_PLAN, tricky: [], drills: { pace: PACE, pause: PAUSE } };
 export const store = clone(DEFAULTS); // everything editable, kept in memory and mirrored to disk
 export async function loadStore() {
   for (const k of Object.keys(DEFAULTS)) {

@@ -2,7 +2,9 @@
 import { decode } from './audio.js';
 import { patchTake, getTake, store } from './db.js';
 import { groq, transcribe, feedback } from './groq.js';
-import { measure, facts, plainText } from './analysis.js';
+import { measure, facts, plainText, isDrill } from './analysis.js';
+import { delivery } from './voice.js';
+import { collectWords } from './train.js';
 export const CACHE = 'speaking-coach-tools-v1';
 export const FILES = { // path: bytes
   'models/whisper-base/config.json': 2197,
@@ -79,7 +81,9 @@ export const canHear = () => groq.on || engine.ready;
 export async function analyse(take, { pcm, words, redo } = {}) {
   if (!canHear() || engine.jobs[take.id]) return;
   const id = take.id, job = engine.jobs[id] = { p: null, step: 'words' }; tell();
+  const breathe = () => new Promise(r => setTimeout(r));
   try {
+    const voice = take.voice !== undefined || !take.blob ? null : (async () => delivery(pcm ?? await decode(take.blob), breathe))().catch(() => null);
     if (!take.words || redo) {
       let r = null;
       if (words) r = { words, ums: [], by: 'groq' };
@@ -90,11 +94,12 @@ export async function analyse(take, { pcm, words, redo } = {}) {
       if (!r) { job.p = 0; tell(); r = { ...await ask('analyse', pcm ?? await decode(take.blob), p => { job.p = p; tell(); }), by: 'phone' }; }
       take = await patchTake(take.id, t => { t.words = r.words; t.ums = r.ums; t.by = r.by; if (redo) { t.states = {}; t.coach = null; } });
       if (!take) { delete engine.jobs[id]; return; } // deleted while we were listening
-      job.p = null;
+      job.p = null; collectWords(take).catch(() => {});
     }
-    if (groq.on && !take.coach && take.words.length >= 12) {
+    if (voice) { const v = await voice; take = await patchTake(take.id, t => { t.voice = v; }) || take; }
+    if (groq.on && !take.coach && !isDrill(take.mode) && take.words.length >= 12) {
       job.step = 'coach'; tell();
-      const S = store.settings, prev = take.prevId ? await getTake(take.prevId) : null;
+      const S = { ...store.settings, ...take.aim }, prev = take.prevId ? await getTake(take.prevId) : null;
       const c = await feedback({ take, transcript: plainText(take), facts: facts(take, measure(take, S), S), before: prev?.coach?.title }).catch(e => { console.info('No comment this time:', e.message); return null; });
       if (c) await patchTake(take.id, t => { t.coach = c; });
     }

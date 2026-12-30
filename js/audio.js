@@ -16,6 +16,7 @@ export class Mic {
     this.an = this.ctx.createAnalyser(); this.an.fftSize = 1024;
     this.ctx.createMediaStreamSource(this.stream).connect(this.an);
     this.buf = new Float32Array(1024);
+    this.wide = this.ctx.createAnalyser(); this.wide.fftSize = 16384; this.big = new Float32Array(16384); this.an.connect(this.wide);
     this.stream.getAudioTracks()[0].addEventListener('ended', () => this.onlost?.());
     return this;
   }
@@ -23,6 +24,10 @@ export class Mic {
     this.an.getFloatTimeDomainData(this.buf);
     let s = 0; for (const v of this.buf) s += v * v;
     return Math.max(0, Math.min(1, (20 * Math.log10(Math.sqrt(s / 1024) + 1e-6) + 60) / 50));
+  }
+  fresh() { // the sound since the last time this was called
+    const now = this.ctx.currentTime, n = Math.min(16384, Math.round((now - (this.seen ?? now)) * this.ctx.sampleRate)); this.seen = now;
+    if (n <= 0) return this.big.subarray(0, 0); this.wide.getFloatTimeDomainData(this.big); return this.big.subarray(16384 - n);
   }
   start() {
     const mimeType = MIMES.find(m => MediaRecorder.isTypeSupported(m));

@@ -1,6 +1,7 @@
 import { $, $$, esc, main, icon, when, toast, confirmDelete } from './ui.js';
 import { store, allTakes, delTake } from './db.js';
-import { measure, clock } from './analysis.js';
+import { aims } from './train.js';
+import { measure, clock, isDrill } from './analysis.js';
 
 const W = 340, H = 168, L = 34, R = 12, T = 12, B = 24;
 const nice = max => { const s = [1, 2, 5, 10, 20, 25, 50, 100].find(x => max / x <= 4) || 200; return { step: s, top: Math.ceil(max / s) * s || s }; };
@@ -17,14 +18,15 @@ function chart(pts, { band, unit, min = 0 }) {
 }
 let mode = 'all';
 export async function progressView() {
-  const all = await allTakes(), S = store.settings, rows = all.filter(t => mode === 'all' || t.mode === mode).map(t => ({ t, m: measure(t, S) }));
-  const good = rows.filter(r => r.m.heard && r.m.fpm != null).slice(-40);
+  const all = await allTakes(), S = { ...store.settings, ...aims() }, rows = all.filter(t => mode === 'all' || (mode === 'drill' ? isDrill(t.mode) : t.mode === mode)).map(t => ({ t, m: measure(t, S) }));
+  const good = rows.filter(r => r.m.heard && r.m.fpm != null && (mode === 'drill' || !isDrill(r.t.mode))).slice(-40);
   const F = good.map(r => ({ v: r.m.fpm, at: r.t.at, title: r.t.title })), P = good.filter(r => r.m.wpm).map(r => ({ v: Math.round(r.m.wpm), at: r.t.at, title: r.t.title }));
   const pMin = P.length ? Math.max(0, Math.floor((Math.min(S.paceMin, ...P.map(p => p.v)) - 15) / 50) * 50) : 0;
   main().innerHTML = `<header class="top plain"><h1>Progress</h1></header>
-    ${all.length ? `<div class="chips tabs" role="group" aria-label="Show">${[['all', 'All'], ['speak', 'Speak'], ['present', 'Present'], ['spar', 'Spar']].map(([k, l]) => `<button data-m="${k}" aria-pressed="${k === mode}">${l}</button>`).join('')}</div>` : ''}
+    ${all.length ? `<div class="chips tabs" role="group" aria-label="Show">${[['all', 'All'], ['speak', 'Speak'], ['present', 'Present'], ['spar', 'Spar'], ['drill', 'Drills']].map(([k, l]) => `<button data-m="${k}" aria-pressed="${k === mode}">${l}</button>`).join('')}</div>` : ''}
     ${F.length ? `<section class="card"><h2>Fillers a minute</h2>${chart(F, { unit: 'fillers a minute' })}</section>` : ''}
     ${P.length ? `<section class="card"><h2>Words a minute</h2><p class="key"><i class="sw"></i>Your target, ${S.paceMin} to ${S.paceMax}</p>${chart(P, { band: [S.paceMin, S.paceMax], unit: 'words a minute', min: pMin })}</section>` : ''}
+    ${all.some(t => t.mode === 'check') ? '<nav class="modes"><a href="#/before"><b>Before and after</b><span>Hear your first and latest, back to back</span>' + icon('next') + '</a></nav>' : ''}
     ${!F.length ? `<section class="card empty"><h2>${rows.length ? 'Charts appear once a recording has a transcript' : 'Your recordings will show up here'}</h2><p>${rows.length ? 'Open one below to get it.' : 'Do one 60-second round and you will have a starting point.'}</p>${rows.length ? '' : '<a class="btn" href="#/speak">Do one now</a>'}</section>` : ''}
     ${rows.length ? `<h2>Recordings</h2><ul class="list takes">${rows.slice().reverse().map(({ t, m }) => `<li><a href="#/take/${t.id}"><b>${esc(t.title)}</b><small>${when(t.at)}, ${clock(t.dur)}${m.heard ? `<br>${m.fpm == null ? '' : `${Math.round(m.fpm * 10) / 10} fillers a minute, `}${m.wpm ? Math.round(m.wpm) + ' words a minute' : ''}` : '<br>No transcript yet'}</small></a><button class="iconbtn" data-del="${t.id}" aria-label="Delete ${esc(t.title)}">${icon('bin')}</button></li>`).join('')}</ul>` : ''}`;
   $$('[data-m]').forEach(b => { b.onclick = () => { mode = b.dataset.m; progressView(); }; });
