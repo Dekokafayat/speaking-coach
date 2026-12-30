@@ -1,0 +1,4 @@
+{ "private": true, "type": "module",
+  "scripts": { "build": "esbuild ../src/engine.js --bundle --minify --format=esm --platform=browser --alias:onnxruntime-web/webgpu=onnxruntime-web/wasm --outfile=../vendor/engine.js && cp node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs ../vendor/",
+    "test": "node --test" },
+  "devDependencies": { "@huggingface/transformers": "4.4.0", "esbuild": "0.28.2", "onnxruntime-web": "1.31.1", "kokoro-js": "1.2.1" } }
